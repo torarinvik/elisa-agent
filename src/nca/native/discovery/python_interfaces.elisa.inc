@@ -2,9 +2,9 @@
 Bridges, heads, companions and quotients for a Python caller (THEORY §36.40 to §36.58), who has the experts, what fits them and
 the cases. An expert is asked by the caller's `invoke`, a function of the expert and the inputs of a case.
 """
-include "./bridging.elisa.inc"
-include "./heads.elisa.inc"
-include "./companions.elisa.inc"
+include "../public/learned/bridging.elisa"
+include "../public/learned/heads.elisa"
+include "../public/learned/companions.elisa"
 include "./quotients.elisa.inc"
 include "./python_experts.elisa.inc"
 include "../credit/python_refusals.elisa.inc"
@@ -121,7 +121,7 @@ module PythonProposals:
             try same_inputs(own, contract_wanted)
 
         # The number of the type that an expert gives.
-        def given_type(proposal: py::Object, types: py::Object) -> i64 error[NumberingError]:
+        def given_type(proposal: py::Object, types: py::Object) -> usize error[NumberingError]:
             held: py::Object = try expert(proposal)
             defer block:
                 Py_DecRef(held)
@@ -131,21 +131,22 @@ module PythonProposals:
             output: py::Object = try PythonCalls::part(own, "output")
             defer block:
                 Py_DecRef(output)
-            try PythonValues::value_number(output, types, PyDict_Size(types).i64())
+            (try PythonValues::value_number(output, types, PyDict_Size(types).i64())).usize()
 
-        # The number of the type that a consumer takes, or less than 0 where it takes something else or more than one, or does not
+        # The number of the type that a consumer takes, or null where it takes something else or more than one, or does not
         # give what the contract does.
-        def taken_type(consumer: py::Object, contract_wanted: py::Object, types: py::Object) -> i64 error[NumberingError]:
+        def taken_type(consumer: py::Object, contract_wanted: py::Object, types: py::Object) -> usize? error[NumberingError]:
             own: py::Object = try contract(consumer)
             defer block:
                 Py_DecRef(own)
-            return -1 if not (try alike(own, contract_wanted, "output")) or (try size_of_part(own, "slots")) != 0 or (try size_of_part(own, "relevant")) != 0
+            return null if not (try alike(own, contract_wanted, "output")) or (try size_of_part(own, "slots")) != 0 or (try size_of_part(own, "relevant")) != 0
             inputs: py::Object = try PythonCalls::part(own, "inputs")
             defer block:
                 Py_DecRef(inputs)
-            return -1 if PyTuple_Size(inputs) != 1
+            return null if PyTuple_Size(inputs) != 1
             number: i64 = try PythonValues::number_held(types, (try PythonValues::item(inputs, 0)))
-            number if number >= 0 else -1
+            return null if number < 0
+            number.usize()
 
         def size_of_part(value: py::Object, name: cstr) -> i64 error[NumberingError]:
             held: py::Object = try PythonCalls::part(value, name)
@@ -243,12 +244,12 @@ module PythonInterfaces:
                 Py_DecRef(bridge)
             try keep((try PythonExperts::held(caller, BridgesHeld.Bridges.i64())), (try three(one, other, bridge)))
 
-        def complete(caller: py::Object, bridge: i64, consumer: i64) -> i64 error[NumberingError]:
+        def complete(caller: py::Object, bridge: i64, consumer: i64) -> void error[NumberingError]:
             route: py::Object =
                 fitted: py::Object = try PythonCalls::listed((try PythonExperts::held(caller, BridgesHeld.Bridges.i64())), bridge)
                 arguments: py::Object[4] = [(try PythonValues::item(fitted, 0)), (try PythonValues::item(fitted, 1)), (try PythonValues::item(fitted, 2)), (try PythonValues::item((try PythonExperts::held(caller, BridgesHeld.Consumers.i64())), consumer.isize()))]
                 try PythonCalls::applied((try PythonExperts::held(caller, BridgesHeld.Complete.i64())), arguments[:])
-            try keep((try PythonExperts::held(caller, BridgesHeld.Routes.i64())), route)
+            try PythonCalls::append_new((try PythonExperts::held(caller, BridgesHeld.Routes.i64())), route)
 
         # Fits heads on a feature and takes up the route of each.
         def fit_heads(caller: py::Object, feature: i64, most: i64) -> i64 error[NumberingError]:
@@ -259,7 +260,7 @@ module PythonInterfaces:
                 try take_up(caller, proposal)
             PyTuple_Size(try in_hand(caller, 1)).i64()
 
-        def head_right(caller: py::Object, head: i64, case: i64) -> i64 error[NumberingError]:
+        def head_right(caller: py::Object, head: i64, case: i64) -> bool error[NumberingError]:
             expert: py::Object = try PythonProposals::expert(try PythonValues::item((try in_hand(caller, 1)), head.isize()))
             defer block:
                 Py_DecRef(expert)
@@ -269,7 +270,7 @@ module PythonInterfaces:
             told: py::Object = try PythonCalls::called((try PythonExperts::held(caller, HeadsHeld.Correct.i64())), answer, (try PythonValues::item((try PythonExperts::held(caller, HeadsHeld.Targets.i64())), case.isize())))
             defer block:
                 Py_DecRef(told)
-            1 if (try PythonCalls::truth(told)) else 0
+            try PythonCalls::truth(told)
 
         def head_cost(caller: py::Object, head: i64) -> f64 error[NumberingError]:
             expert: py::Object = try PythonProposals::expert(try PythonValues::item((try in_hand(caller, 1)), head.isize()))
@@ -286,16 +287,16 @@ module PythonInterfaces:
             cost
 
         # Adds the features that a caller proposes in place of one, from the best of the heads in hand or `nothing`.
-        def refine(caller: py::Object, feature: i64, head: i64, most: i64, nothing: py::Object) -> i64 error[NumberingError]:
-            best: py::Object = (try PythonValues::item((try in_hand(caller, 1)), head.isize())) if head >= 0 else nothing
-            found: py::Object = try called_with_three((try PythonExperts::held(caller, HeadsHeld.Refine.i64())), (try feature_at(caller, feature)), best, most)
+        def refine(caller: py::Object, feature: usize, head: usize?, most: i64, nothing: py::Object) -> i64 error[NumberingError]:
+            best: py::Object = (try PythonValues::item((try in_hand(caller, 1)), (get head else 0).isize())) if head is not null else nothing
+            found: py::Object = try called_with_three((try PythonExperts::held(caller, HeadsHeld.Refine.i64())), (try feature_at(caller, feature.i64())), best, most)
             defer block:
                 Py_DecRef(found)
             for at in 0..<PyTuple_Size(found):
                 raise NumberingError.Raised if PyList_Append((try PythonExperts::held(caller, HeadsHeld.Features.i64())), (try PythonValues::item(found, at))) != 0
             PyTuple_Size(found).i64()
 
-        def observe_companion(caller: py::Object, companion: i64, answers: mutable view[i64]) -> i64 error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+        def observe_companion(caller: py::Object, companion: i64, said: mutable view[ValueKey]) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
             expert: py::Object = try PythonProposals::expert(try PythonValues::item((try PythonExperts::held(caller, CompanionsHeld.Companions.i64())), companion.isize()))
             defer block:
                 Py_DecRef(expert)
@@ -303,30 +304,32 @@ module PythonInterfaces:
             defer block:
                 Py_DecRef(numbers)
             found: darray[i64] = try answered((try PythonExperts::held(caller, CompanionsHeld.Invoke.i64())), expert, (try PythonExperts::held(caller, CompanionsHeld.Rows.i64())), numbers)
-            answers[0:found.len] <- found
-            1
+            said[0:found.len] <- [ValueKey{number: number.usize()} for number in found]
 
         # Whether each source takes what a contract does.
-        def fitting(proposals: py::Object, contract: py::Object) -> darray[u8] error[NumberingError] can[Memory.Allocate]:
-            [1 if (try PythonProposals::preserves((try PythonValues::item(proposals, at)), contract)) else 0 for at in 0..<PyTuple_Size(proposals)]
+        def fitting(proposals: py::Object, contract: py::Object) -> darray[bool] error[NumberingError] can[Memory.Allocate]:
+            [try PythonProposals::preserves((try PythonValues::item(proposals, at)), contract) for at in 0..<PyTuple_Size(proposals)]
 
-        # What each teacher gives, by the number of its type, or -1 where it does not take what the contract does.
-        def given_types(proposals: py::Object, contract: py::Object, types: py::Object) -> darray[i64] error[NumberingError] can[Memory.Allocate]:
-            for at in 0..<PyTuple_Size(proposals) |numbers: darray[i64] = []| -> numbers:
+        # What each teacher gives, by the number of its type, or null where it does not take what the contract does.
+        def given_types(proposals: py::Object, contract: py::Object, types: py::Object) -> darray[usize?] error[NumberingError] can[Memory.Allocate]:
+            for at in 0..<PyTuple_Size(proposals) |numbers: darray[usize?] = []| -> numbers:
                 proposal: py::Object = try PythonValues::item(proposals, at)
-                numbers.push((try PythonProposals::given_type(proposal, types)) if (try PythonProposals::preserves(proposal, contract)) else -1)
+                if (try PythonProposals::preserves(proposal, contract)):
+                    numbers.push(try PythonProposals::given_type(proposal, types))
+                else:
+                    numbers.push(null)
 
-        def taken_types(consumers: py::Object, contract: py::Object, types: py::Object) -> darray[i64] error[NumberingError] can[Memory.Allocate]:
+        def taken_types(consumers: py::Object, contract: py::Object, types: py::Object) -> darray[usize?] error[NumberingError] can[Memory.Allocate]:
             [try PythonProposals::taken_type((try PythonValues::item(consumers, at)), contract, types) for at in 0..<PyTuple_Size(consumers)]
 
         # A proposal, which is let go, joined with a companion.
-        def joined_with(caller: py::Object, together: py::Object, companion: i64) -> py::Object error[NumberingError]:
+        def joined_with(caller: py::Object, together: py::Object, companion: usize) -> py::Object error[NumberingError]:
             defer block:
                 Py_DecRef(together)
             try PythonCalls::called((try PythonExperts::held(caller, CompanionsHeld.Join.i64())), together, (try PythonValues::item((try PythonExperts::held(caller, CompanionsHeld.Companions.i64())), companion.isize())))
 
         # Gives the caller the feature with some companions, joined from the left.
-        def give_joined(caller: py::Object, companions: view[i64]) -> void error[NumberingError] can[Abort.Panic]:
+        def give_joined(caller: py::Object, companions: view[usize]) -> void error[NumberingError] can[Abort.Panic]:
             feature: py::Object = try PythonExperts::held(caller, CompanionsHeld.Feature.i64())
             Py_IncRef(feature)
             proposal: py::Object =
@@ -397,56 +400,56 @@ module PythonInterfaces:
             try numbered(labels, numbers)
 
 # What a function raises ends the call.
-handler static AskedBridges(caller: py::Object) for BridgeCaller:
-    def fit(source: i64, teacher: i64, way: i64) -> i64:
-        catch PythonInterfaces::fit_bridge(caller, source, teacher, way):
-            number: number
-            error _: -1
+handler static AskedBridges(caller: py::Object) for BridgeBuilder:
+    def fit(source: usize, teacher: usize, way: usize) -> usize error[BridgeError]:
+        catch PythonInterfaces::fit_bridge(caller, source.i64(), teacher.i64(), way.i64()):
+            number: number.usize()
+            error _: raise BridgeError.Stopped
 
-    def complete(bridge: i64, consumer: i64) -> i64:
-        catch PythonInterfaces::complete(caller, bridge, consumer):
-            told: told
-            error _: -1
+    def complete(bridge: usize, consumer: usize) -> void error[BridgeError]:
+        catch PythonInterfaces::complete(caller, bridge.i64(), consumer.i64()):
+            _: return
+            error _: raise BridgeError.Stopped
 
 # `nothing` is None.
-handler static AskedHeads(caller: py::Object, nothing: py::Object) for HeadCaller:
-    def fit(feature: i64, most: i64) -> i64:
-        catch PythonInterfaces::fit_heads(caller, feature, most):
-            count: count
-            error _: -1
+handler static AskedHeads(caller: py::Object, nothing: py::Object) for HeadFitter:
+    def fit(feature: usize, most: usize) -> usize error[HeadError]:
+        catch PythonInterfaces::fit_heads(caller, feature.i64(), most.i64()):
+            count: count.usize()
+            error _: raise HeadError.Stopped
 
-    def right(head: i64, case: i64) -> i64:
-        catch PythonInterfaces::head_right(caller, head, case):
+    def right(head: usize, case: usize) -> bool error[HeadError]:
+        catch PythonInterfaces::head_right(caller, head.i64(), case.i64()):
             told: told
-            error _: -1
+            error _: raise HeadError.Stopped
 
-    def cost(head: i64) -> f64:
-        catch PythonInterfaces::head_cost(caller, head):
+    def cost(head: usize) -> f64 error[HeadError]:
+        catch PythonInterfaces::head_cost(caller, head.i64()):
             cost: cost
-            error _: log2(0.0) - log2(0.0)
+            error _: raise HeadError.Stopped
 
-    def refine(feature: i64, head: i64, most: i64) -> i64:
-        catch PythonInterfaces::refine(caller, feature, head, most, nothing):
-            count: count
-            error _: -1
+    def refine(feature: usize, head: usize?, most: usize) -> usize error[HeadError]:
+        catch PythonInterfaces::refine(caller, feature, head, most.i64(), nothing):
+            count: count.usize()
+            error _: raise HeadError.Stopped
 
-handler static AskedCompanions(caller: py::Object) for CompanionCaller:
-    def observe(companion: i64, answers: mutable view[i64]) -> i64:
-        catch PythonInterfaces::observe_companion(caller, companion, answers):
-            told: told
-            error _: -1
+handler static AskedCompanions(caller: py::Object) for CompanionObserver:
+    def observe(companion: usize, said: mutable view[ValueKey]) -> void error[CompanionError]:
+        catch PythonInterfaces::observe_companion(caller, companion.i64(), said):
+            _: return
+            error _: raise CompanionError.Stopped
 
 module PythonBridging:
     public:
         # Completes the routes of sources, teachers and consumers that take and give the types of a contract.
         def routes(contract: py::Object, ways: i64, most: i64, shared: bool, types: py::Object, caller: py::Object) -> i64 error[BridgeError, NumberingError] can[Memory.Allocate, Abort.Panic]:
-            sources: darray[u8] = try PythonInterfaces::fitting((try PythonExperts::held(caller, BridgesHeld.Sources.i64())), contract)
-            said: darray[i64] = try PythonInterfaces::given_types((try PythonExperts::held(caller, BridgesHeld.Teachers.i64())), contract, types)
-            taken: darray[i64] = try PythonInterfaces::taken_types((try PythonExperts::held(caller, BridgesHeld.Consumers.i64())), contract, types)
-            offered: Bridgeable = Bridgeable{sources: sources[:], said: said[:], taken: taken[:]}
-            rule: BridgeRule = BridgeRule{ways: ways, most: most, shared: shared}
-            can BridgeCaller with AskedBridges(caller):
-                return try Bridging::routes(&offered, &rule)
+            sources: darray[bool] = try PythonInterfaces::fitting((try PythonExperts::held(caller, BridgesHeld.Sources.i64())), contract)
+            said: darray[usize?] = try PythonInterfaces::given_types((try PythonExperts::held(caller, BridgesHeld.Teachers.i64())), contract, types)
+            taken: darray[usize?] = try PythonInterfaces::taken_types((try PythonExperts::held(caller, BridgesHeld.Consumers.i64())), contract, types)
+            raise BridgeError.Malformed if ways < 0 or most < 1
+            offer: BridgeOffer = BridgeOffer{sources: sources[:], said: said[:], taken: taken[:]}
+            can BridgeBuilder with AskedBridges(caller):
+                return (try Bridging::routes(offer, BridgeRule{ways: ways.usize(), most: most.usize(), shared: shared})).i64()
 
         # Adds what two experts say of each case to two lists.
         def observe(invoke: py::Object, source: py::Object, teacher: py::Object, rows: py::Object, said: py::Object, taught: py::Object) -> void error[NumberingError]:
@@ -456,28 +459,30 @@ module PythonBridging:
 
         # Fits heads on features, of which more are proposed. How many features there were.
         def heads(most_features: i64, most_heads: i64, most_refinements: i64, nothing: py::Object, caller: py::Object) -> i64 error[HeadError, NumberingError]:
+            raise HeadError.Malformed if most_features < 0 or most_heads < 0 or most_refinements < 0
             rule: HeadRule =
-                features: i64 = PyList_Size(try PythonExperts::held(caller, HeadsHeld.Features.i64())).i64()
-                cases: i64 = PyTuple_Size(try PythonExperts::held(caller, HeadsHeld.Rows.i64())).i64()
-                HeadRule{features: features, most_features: most_features, most_heads: most_heads, most_refinements: most_refinements, cases: cases}
-            can HeadCaller with AskedHeads(caller, nothing):
-                return try HeadSearch::searched(&rule)
+                features: usize = PyList_Size(try PythonExperts::held(caller, HeadsHeld.Features.i64())).usize()
+                cases: usize = PyTuple_Size(try PythonExperts::held(caller, HeadsHeld.Rows.i64())).usize()
+                HeadRule{features: features, most_features: most_features.usize(), most_heads: most_heads.usize(), most_refinements: most_refinements.usize(), cases: cases}
+            can HeadFitter with AskedHeads(caller, nothing):
+                return (try HeadSearch::searched(rule)).i64()
 
         # Joins a feature with the sets of companions that tell most apart, the best first.
         def companions(together: i64, tried: i64, wanted: i64, early: bool, caller: py::Object) -> void error[CompanionError, NumberingError] can[Memory.Allocate, Abort.Panic]:
-            keys: darray[i64] =
-                expert: py::Object = try PythonProposals::expert(try PythonExperts::held(caller, CompanionsHeld.Feature.i64()))
-                defer block:
-                    Py_DecRef(expert)
-                try PythonInterfaces::key_numbers((try PythonExperts::held(caller, CompanionsHeld.Invoke.i64())), expert, (try PythonExperts::held(caller, CompanionsHeld.Rows.i64())))
-            labels: darray[i64] = try PythonInterfaces::label_numbers(try PythonExperts::held(caller, CompanionsHeld.Labels.i64()))
-            sets: NumberRows =
+            raise CompanionError.Malformed if together < 1 or tried < 1 or wanted < 1
+            sets: darray[darray[usize]] =
+                keys: darray[i64] =
+                    expert: py::Object = try PythonProposals::expert(try PythonExperts::held(caller, CompanionsHeld.Feature.i64()))
+                    defer block:
+                        Py_DecRef(expert)
+                    try PythonInterfaces::key_numbers((try PythonExperts::held(caller, CompanionsHeld.Invoke.i64())), expert, (try PythonExperts::held(caller, CompanionsHeld.Rows.i64())))
+                labels: darray[i64] = try PythonInterfaces::label_numbers(try PythonExperts::held(caller, CompanionsHeld.Labels.i64()))
                 rule: CompanionRule =
-                    count: i64 = PyTuple_Size(try PythonExperts::held(caller, CompanionsHeld.Companions.i64())).i64()
-                    CompanionRule{companions: count, together: together, tried: tried, wanted: wanted, early: early}
-                try worthy(keys[:], labels[:], &rule, caller)
-            for number in 0..<sets.ends.count.i64():
-                try PythonInterfaces::give_joined(caller, Rows::row(&sets, number))
+                    count: usize = PyTuple_Size(try PythonExperts::held(caller, CompanionsHeld.Companions.i64())).usize()
+                    CompanionRule{companions: count, together: together.usize(), tried: tried.usize(), wanted: wanted.usize(), early: early}
+                try worthy(keys[:], labels[:], rule, caller)
+            for companions in sets:
+                try PythonInterfaces::give_joined(caller, companions[:])
 
         # Fits a quotient of what an expert says of the cases, and answers with the SHA-256 of it as it is stored.
         def quotient(kinds: view[py::Object], caller: py::Object) -> darray[u8] error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
@@ -489,6 +494,8 @@ module PythonBridging:
             try PythonInterfaces::quotient(caller, keys, numbers[:], labels[:], kinds)
 
     private:
-        def worthy(keys: view[i64], labels: view[i64], rule: CompanionRule&, caller: py::Object) -> NumberRows error[CompanionError] can[Memory.Allocate, Abort.Panic]:
-            can CompanionCaller with AskedCompanions(caller):
-                return try Companions::refined(keys, labels, rule)
+        def worthy(keys: view[i64], labels: view[i64], rule: CompanionRule, caller: py::Object) -> darray[darray[usize]] error[CompanionError] can[Memory.Allocate, Abort.Panic]:
+            said: darray[ValueKey] = [ValueKey{number: key.usize()} for key in keys]
+            wanted: darray[ValueKey] = [ValueKey{number: label.usize()} for label in labels]
+            can CompanionObserver with AskedCompanions(caller):
+                return try Companions::refined(said[:], wanted[:], rule)

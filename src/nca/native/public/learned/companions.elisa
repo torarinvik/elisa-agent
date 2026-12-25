@@ -1,0 +1,113 @@
+"""
+Companions that tell apart what a feature leaves together (THEORY §36.45, §36.47, §36.70).
+
+A feature with some companions gives a case the key of all that they say. Such a key is worth on how many cases the label that
+it has most often is the right one.
+"""
+include "./values.elisa"
+include "../internal/fitting.elisa"
+
+error CompanionError:
+    # A limit is not positive, there are no cases, or what is said of them does not fit the labels.
+    Malformed
+    # The program can't go on.
+    Stopped
+
+effect CompanionObserver:
+    # Writes what a companion says of every case.
+    def observe(companion: usize, said: mutable view[ValueKey]) -> void error[CompanionError]
+
+struct CompanionRule:
+    companions: usize
+    # How many companions are taken together, how many sets of them are tried, and how many are wanted, all at most.
+    together: usize
+    tried: usize
+    wanted: usize
+    # Whether companions are observed only when a set has them, and the search ends with as many perfect sets as are wanted.
+    early: bool = true
+
+module Companions:
+    private:
+        # What companions said, a row of numbers for each that was observed: `rows` has where it begins, or null.
+        struct CompanionAnswers:
+            rows: mutable darray[usize?]
+            answers: mutable darray[i64]
+
+        # The cases as numbers, what the feature says of them and what they are.
+        struct FeatureCases:
+            keys: darray[i64]
+            labels: darray[i64]
+
+        # A set of companions and what it is worth, by the order in which it was tried.
+        struct WorthySet:
+            companions: darray[usize]
+            number: usize
+            worth: i64
+
+        # The row of a companion's answers, which is observed if it was not.
+        def observed(held: mutable CompanionAnswers&, companion: usize, cases: usize) -> usize error[CompanionError] can[CompanionObserver, Memory.Allocate, Abort.Panic]:
+            _ =
+                known: usize? = held.rows[companion]
+                return known if known is not null
+            start: usize = held.answers.count
+            held.answers.extend(try said_by(companion, cases))
+            held.rows[companion] <- start
+            start
+
+        # What a companion says of each case, as numbers.
+        def said_by(companion: usize, cases: usize) -> darray[i64] error[CompanionError] can[CompanionObserver, Memory.Allocate, Abort.Panic]:
+            said: mutable darray[ValueKey] = [ValueKey{number: 0} for _ in 0..<cases]
+            try CompanionObserver.observe(companion, said[:])
+            LearnedCases::numbered(said[:])
+
+        # The keys that cases have by two numbers each: equal pairs alike, by numbers below that of the cases.
+        def joined(keys: view[i64], answers: view[i64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            for case, key in keys.enumerate() |numbers: NumberMap = NumberMaps::empty(), pairs: darray[i64] = []| -> pairs:
+                pairs.push(pair_number(&numbers, key * keys.len.i64() + answers[case]))
+
+        # The number of a pair, which is the next where it is new.
+        def pair_number(numbers: mutable NumberMap&, pair: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
+            number: i64 = NumberMaps::found(numbers, pair, numbers.used.i64())
+            NumberMaps::put(numbers, pair, number) if number == numbers.used.i64()
+            number
+
+        def right(keys: view[i64], labels: view[i64]) -> i64 can[Memory.Allocate, Abort.Panic]:
+            Decoders::right(keys, labels, keys.len.i64(), keys.len.i64())
+
+        # What a feature and a set of companions are worth together.
+        def worth(held: mutable CompanionAnswers&, cases: FeatureCases&, chosen: view[i64]) -> i64 error[CompanionError] can[CompanionObserver, Memory.Allocate, Abort.Panic]:
+            for companion in chosen |held, together: darray[i64] = cases.keys.clone()| -> right(together[:], cases.labels[:]):
+                start: usize = try observed(held, companion.usize(), cases.keys.count)
+                together <- joined(together[:], held.answers[start:start + cases.keys.count])
+
+        def before(left: WorthySet, right: WorthySet) -> bool:
+            left.worth > right.worth or (left.worth == right.worth and left.number < right.number)
+
+        # The sets that are worth more than the feature alone.
+        def worthy(held: mutable CompanionAnswers&, cases: FeatureCases&, rule: CompanionRule, alone: i64) -> darray[WorthySet] error[CompanionError] can[CompanionObserver, Memory.Allocate, Abort.Panic]:
+            for number in 0..<rule.tried |held, found: darray[WorthySet] = [], chosen: darray[i64] = [], perfect: usize = 0| -> found:
+                break if not Subsets::next(&chosen, rule.companions.i64(), LearnedCases::limit(rule.together))
+                perfect <-
+                    right_together: i64 = try worth(held, cases, chosen[:])
+                    if right_together > alone:
+                        found.push(WorthySet{companions: [companion.usize() for companion in chosen], number: number, worth: right_together})
+                    perfect + (1 if right_together > alone and right_together == cases.keys.count.i64() else 0)
+                break if rule.early and perfect >= rule.wanted
+
+    public:
+        # The sets of companions with which a feature is worth more than alone, the best first and of equal ones those that were
+        # tried first: smaller sets before larger, and those of a size in their order. `said` is what the feature says of the
+        # cases, and `labels` what they are.
+        def refined(said: view[ValueKey], labels: view[ValueKey], rule: CompanionRule) -> darray[darray[usize]] error[CompanionError] can[CompanionObserver, Memory.Allocate, Abort.Panic]:
+            raise CompanionError.Malformed if said.len == 0 or said.len != labels.len or rule.together == 0 or rule.tried == 0 or rule.wanted == 0
+            found: mutable darray[WorthySet] =
+                cases: FeatureCases = FeatureCases{keys: LearnedCases::numbered(said), labels: LearnedCases::numbered(labels)}
+                alone: i64 = right(cases.keys[:], cases.labels[:])
+                return [] if rule.early and alone == said.len.i64()
+                held: mutable CompanionAnswers = CompanionAnswers{rows: [null for _ in 0..<rule.companions], answers: []}
+                _ = |held|
+                    for companion in 0..<(0 if rule.early else rule.companions) |held|:
+                        _: usize = try observed(&held, companion, said.len)
+                try worthy(&held, &cases, rule, alone)
+            sort[WorthySet](found, before)
+            [one.companions.clone() for place, one in found.enumerate() if place < rule.wanted]

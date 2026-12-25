@@ -21,6 +21,15 @@ struct FeatureAnswers:
     said: view[ValueKey]
     labels: view[ValueKey]
 
+# A program with the features that a growing tree asks, and that thinks of more on the way.
+effect FeatureProposer:
+    # The key of what a feature says of a case.
+    def said(feature: ExpertNumber, case: usize) -> ValueKey error[LearningError]
+    # What it costs to ask a feature once.
+    def cost(feature: ExpertNumber) -> f64 error[LearningError]
+    # Adds further features that may tell these cases apart, which ascend. There may be none.
+    def propose(cases: view[usize], features: mutable darray[ExpertNumber]&) -> void error[LearningError]
+
 module LearnedFitting:
     private:
         def told(reason: IntervalError) -> LearningError:
@@ -34,11 +43,11 @@ module LearnedFitting:
 
         # The columns of features as numbers.
         handler static GivenAnswers(numbers: view[i64], costs: view[f64], cases: i64) for FeatureCaller:
-            def value(feature: i64, case: i64) -> i64:
+            def value(feature: i64, case: i64) -> i64 error[TreeError]:
                 numbers[feature * cases + case]
-            def propose(cases: view[i64]) -> i64:
-                -1
-            def cost(feature: i64) -> f64:
+            def propose(cases: view[i64]) -> i64 error[TreeError]:
+                raise TreeError.Stopped
+            def cost(feature: i64) -> f64 error[TreeError]:
                 costs[feature]
 
         # Writes the cuts and for each interval a case with its commonest label, and gives how many intervals there are.
@@ -49,26 +58,81 @@ module LearnedFitting:
                     count: return count.usize()
                     error reason: raise told(reason)
 
-        def node(tree: FeatureTree&, answers: FeatureAnswers, place: view[usize], number: i64) -> DecisionNode can[Memory.Allocate, Abort.Panic]:
+        # What a growing tree has asked: the features, the different keys of what each said, and why the program gave up.
+        struct AskedFeatures:
+            features: mutable darray[ExpertNumber]
+            # The keys of feature `f` begin at `starts[f]`, by the numbers that the tree knows them by.
+            keys: mutable darray[ValueKey]
+            starts: mutable darray[usize]
+            # The numbers of the keys of the last feature.
+            numbers: mutable NumberMap
+            failure: mutable LearningError?
+
+        def number_of(asked: mutable AskedFeatures&, feature: usize, key: ValueKey) -> i64 can[Memory.Allocate, Abort.Panic]:
+            if feature == asked.starts.count:
+                asked.starts.push(asked.keys.count)
+                asked.numbers <- NumberMaps::empty()
+            number: i64 = NumberMaps::found(&asked.numbers, key.number.i64(), asked.numbers.used.i64())
+            if number == asked.numbers.used.i64():
+                NumberMaps::put(&asked.numbers, key.number.i64(), number)
+                asked.keys.push(key)
+            number
+
+        # A tree asks for all that it wants of a feature before it asks for the next.
+        handler static ProposedAnswers(asked: mutable AskedFeatures&) for FeatureCaller:
+            def value(feature: i64, case: i64) -> i64 error[TreeError] can[FeatureProposer]:
+                catch FeatureProposer.said(asked.features[feature], case.usize()):
+                    key: number_of(asked, feature.usize(), key)
+                    error reason:
+                        asked.failure <- reason
+                        raise TreeError.Stopped
+            def propose(cases: view[i64]) -> i64 error[TreeError] can[FeatureProposer]:
+                ascending: darray[usize] = [case.usize() for case in cases]
+                catch FeatureProposer.propose(ascending[:], &asked.features):
+                    _: asked.features.count.i64()
+                    error reason:
+                        asked.failure <- reason
+                        raise TreeError.Stopped
+            def cost(feature: i64) -> f64 error[TreeError] can[FeatureProposer]:
+                catch FeatureProposer.cost(asked.features[feature]):
+                    cost: cost
+                    error reason:
+                        asked.failure <- reason
+                        raise TreeError.Stopped
+
+        def limits_of(growth: TreeGrowth, proposing: bool) -> TreeLimits:
+            TreeLimits{nodes: LearnedCases::limit(growth.nodes), ahead: LearnedCases::limit(growth.ahead), parts: LearnedCases::limit(growth.parts), proposing: proposing}
+
+        # A node, of whose children `keys` has what leads to each, by their numbers.
+        def node(tree: FeatureTree&, labels: view[ValueKey], keys: view[ValueKey], place: view[usize], number: i64) -> DecisionNode can[Memory.Allocate, Abort.Panic]:
             entry: TreeNode = tree.nodes[number]
-            answer: NodeAnswer = NodeAnswer.Label(answers.labels[entry.label])
+            answer: NodeAnswer = NodeAnswer.Label(labels[entry.label])
             if entry.feature < 0:
                 DecisionNode.Gives(answer)
             else:
-                children: darray[Keyed[usize]] =
-                    first: i64 = entry.feature * answers.labels.len.i64()
-                    [Keyed[usize]{key: answers.said[first + tree.nodes[child].case], target: child.usize()} for child in entry.children..<entry.children + entry.count]
+                children: darray[Keyed[usize]] = [Keyed[usize]{key: keys[child], target: child.usize()} for child in entry.children..<entry.children + entry.count]
                 DecisionNode.Asks(place[entry.feature], answer, children)
 
         # The tree as a value, with only the features that it asks.
-        def tree_value(tree: FeatureTree&, answers: FeatureAnswers) -> Learned can[Memory.Allocate, Abort.Panic]:
+        def tree_value(tree: FeatureTree&, features: view[ExpertNumber], labels: view[ValueKey], keys: view[ValueKey]) -> Learned can[Memory.Allocate, Abort.Panic]:
             nodes: darray[DecisionNode] =
                 places: darray[usize] =
-                    for feature in FeatureTrees::features_used(tree) |places: darray[usize] = [0 for _ in answers.features], used: usize = 0| -> places:
+                    for feature in FeatureTrees::features_used(tree) |places: darray[usize] = [0 for _ in features], used: usize = 0| -> places:
                         places[feature] <- used
                         used <- used + 1
-                [node(tree, answers, places[:], number) for number in 0..<tree.nodes.count.i64()]
-            Learned.Tree([answers.features[feature] for feature in FeatureTrees::features_used(tree)], nodes)
+                [node(tree, labels, keys, places[:], number) for number in 0..<tree.nodes.count.i64()]
+            Learned.Tree([features[feature] for feature in FeatureTrees::features_used(tree)], nodes)
+
+        # What the feature that splits its parent says of the cases of a node. Nothing leads to the first.
+        def said_to(tree: FeatureTree&, answers: FeatureAnswers, node: TreeNode) -> ValueKey can[Abort.Panic]:
+            return ValueKey{number: 0} if node.parent < 0
+            answers.said[tree.nodes[node.parent].feature * answers.labels.len.i64() + node.case]
+
+        # The same where the program was asked.
+        def key_to(tree: FeatureTree&, asked: AskedFeatures&, node: i64) -> ValueKey can[Abort.Panic]:
+            return ValueKey{number: 0} if node == 0
+            feature: i64 = tree.nodes[tree.nodes[node].parent].feature
+            asked.keys[asked.starts[feature] + tree.columns.cells[tree.columns.starts[feature] + FeatureTrees::key_place(tree, node)].usize()]
 
         # For each thing that is said, by its number, the first case with its commonest label.
         def best_cases(numbers: view[i64], classes: view[i64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
@@ -80,6 +144,23 @@ module LearnedFitting:
                 continue if number < met
                 met <- number + 1
                 entries.push(Keyed[ValueKey]{key: said[case], target: labels[places[number]]}) if places[number] >= 0
+
+        # The code of each thing that is said, by its number.
+        def quotient_of(numbers: view[i64], classes: view[i64]) -> Quotient error[LearningError] can[Memory.Allocate, Abort.Panic]:
+            order: darray[i64] = [number for number in 0..<LearnedCases::count(numbers)]
+            catch Quotients::fitted(numbers, classes, order[:], LearnedCases::count(classes)):
+                fitted: fitted
+                error _: raise LearningError.Cases
+
+        # An entry for each thing that is said, in the order in which they come first.
+        def merged_entries(numbers: view[i64], said: view[ValueKey], codes: view[ValueKey]) -> darray[Keyed[ValueKey]] can[Memory.Allocate, Abort.Panic]:
+            for case, number in numbers.enumerate() |entries: darray[Keyed[ValueKey]] = []| -> entries:
+                entries.push(Keyed[ValueKey]{key: said[case], target: codes[number]}) if number == entries.count.i64()
+
+        # The label of each code that a thing has.
+        def code_labels(quotient: Quotient&, places: view[i64], codes: view[ValueKey], labels: view[ValueKey]) -> darray[Keyed[ValueKey]] can[Memory.Allocate, Abort.Panic]:
+            for thing, code in quotient.codes.enumerate() |entries: darray[Keyed[ValueKey]] = []| -> entries:
+                entries.push(Keyed[ValueKey]{key: codes[thing], target: labels[places[thing]]}) if code == entries.count.i64()
 
     public:
         # The commonest label for each thing that a feature says, and for all else the commonest of all. Of labels that are as
@@ -109,11 +190,39 @@ module LearnedFitting:
             raise LearningError.Cases if cases == 0 or answers.said.len != answers.features.len * cases or answers.costs.len != answers.features.len or growth.nodes == 0
             columns: darray[i64] = [number for feature in 0..<answers.features.len for number in LearnedCases::numbered(answers.said[feature * cases:(feature + 1) * cases])]
             classes: darray[i64] = LearnedCases::numbered(answers.labels)
-            limits: TreeLimits = TreeLimits{nodes: LearnedCases::limit(growth.nodes), ahead: LearnedCases::limit(growth.ahead), parts: LearnedCases::limit(growth.parts), proposing: false}
+            limits: TreeLimits = limits_of(growth, false)
             can FeatureCaller with GivenAnswers(columns[:], answers.costs, cases.i64()):
                 catch FeatureTrees::grown(classes[:], answers.features.len.i64(), &limits):
-                    grown: return tree_value(&grown, answers)
+                    grown:
+                        keys: darray[ValueKey] = [said_to(&grown, answers, node) for node in grown.nodes]
+                        return tree_value(&grown, answers.features, answers.labels, keys[:])
                     error reason: raise told_of_tree(reason)
+
+        # Grows a tree as `tree` does, over cases with these labels, but asks the program for what features say. For each node that is
+        # to be split the program proposes further features, which that node and those below it may ask.
+        def grown(labels: view[ValueKey], features: view[ExpertNumber], growth: TreeGrowth) -> Learned error[LearningError] can[FeatureProposer, Memory.Allocate, Abort.Panic]:
+            raise LearningError.Cases if labels.len == 0 or growth.nodes == 0
+            classes: darray[i64] = LearnedCases::numbered(labels)
+            limits: TreeLimits = limits_of(growth, true)
+            asked: mutable AskedFeatures = AskedFeatures{features: features.clone(), keys: [], starts: [], numbers: NumberMaps::empty(), failure: null}
+            can FeatureCaller with ProposedAnswers(&asked):
+                catch FeatureTrees::grown(classes[:], features.len.i64(), &limits):
+                    grown:
+                        keys: darray[ValueKey] = [key_to(&grown, &asked, node) for node in 0..<grown.nodes.count.i64()]
+                        return tree_value(&grown, asked.features[:], labels, keys[:])
+                    error reason: raise (get asked.failure else told_of_tree(reason))
+
+        # Merges what an expert says into as few codes as there are commonest labels: things that most often have the same label get
+        # one code, numbered in the order in which they come, and anything never met gets that of the commonest label of all.
+        def merged(said: view[ValueKey], labels: view[ValueKey]) -> LearnedCode error[LearningError] can[LearnedHost, Memory.Allocate, Abort.Panic]:
+            raise LearningError.Cases if said.len == 0 or said.len != labels.len
+            numbers: darray[i64] = LearnedCases::numbered(said)
+            quotient, places, fallback =
+                classes: darray[i64] = LearnedCases::numbered(labels)
+                (try quotient_of(numbers[:], classes[:]), best_cases(numbers[:], classes[:]), labels[Decoders::fallback(classes[:], LearnedCases::count(classes[:]))])
+            codes: darray[ValueKey] = [try LearnedCases::code_key(code.usize()) for code in quotient.codes]
+            otherwise: ValueKey = try LearnedCases::code_key(quotient.fallback.usize())
+            LearnedCode{code: LearnedWork.Table(merged_entries(numbers[:], said, codes[:]), otherwise), head: LearnedWork.Table(code_labels(&quotient, places[:], codes[:], labels), fallback)}
 
         # The line that comes nearest to a number for each number. Where all of these are one, it says the mean of the others.
         def line(inputs: view[f64], targets: view[f64]) -> LearnedWork error[LearningError] can[Memory.Allocate, Abort.Panic]:

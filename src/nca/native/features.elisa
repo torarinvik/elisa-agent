@@ -1,5 +1,5 @@
 """Composing features from seeds and transformations (THEORY §36.59 to §36.67), for a Python caller that has them."""
-include "./features/composing.elisa.inc"
+include "./public/learned/feature_composing.elisa"
 include "./credit/calls.elisa.inc"
 
 extern PyFloat_AsDouble(value: py::Object) -> f64
@@ -55,20 +55,21 @@ module PythonLibrary:
                 Py_DecRef(value)
             try PythonCalls::truth(value)
 
-        def number_of(caller: py::Object, type_id: py::Object) -> i64 error[NumberingError]:
+        def number_of(caller: py::Object, type_id: py::Object) -> usize error[NumberingError]:
             types: py::Object = try held(caller, ComposingHeld.Types)
-            try PythonValues::value_number(type_id, types, PyDict_Size(types).i64())
+            (try PythonValues::value_number(type_id, types, PyDict_Size(types).i64())).usize()
 
     public:
-        def arity(caller: py::Object, rule: i64) -> i64 error[NumberingError]:
+        def arity(caller: py::Object, rule: i64) -> usize error[NumberingError]:
             contract: py::Object = try contract(caller, rule)
             return 0 if (try truth_of(caller, contract, 2)) or (try truth_of(caller, contract, 3))
             inputs: py::Object = try attribute(caller, contract, 4)
             defer block:
                 Py_DecRef(inputs)
-            PyTuple_Size(inputs).i64()
+            PyTuple_Size(inputs).usize()
 
-        def type_at(caller: py::Object, rule: i64, place: i64) -> i64 error[NumberingError]:
+        # The type of an input, or for -1 of what the transformation gives.
+        def type_at(caller: py::Object, rule: i64, place: i64) -> usize error[NumberingError]:
             contract: py::Object = try contract(caller, rule)
             given: py::Object = try attribute(caller, contract, (5 if place < 0 else 4))
             defer block:
@@ -76,42 +77,53 @@ module PythonLibrary:
             return try number_of(caller, given) if place < 0
             try number_of(caller, (try PythonValues::item(given, place.isize())))
 
-        def score(caller: py::Object, rule: i64, output: mutable f64&) -> i64 error[NumberingError]:
+        def score(caller: py::Object, rule: i64) -> f64 error[NumberingError]:
             rules: py::Object = try held(caller, ComposingHeld.Rules)
             given: py::Object = get PyObject_CallOneArg((try held(caller, ComposingHeld.Score)), (try PythonValues::item(rules, rule.isize()))) else raise NumberingError.Raised
             defer block:
                 Py_DecRef(given)
-            output <- PyFloat_AsDouble(given)
+            score: f64 = PyFloat_AsDouble(given)
             raise NumberingError.Raised if PyErr_Occurred() != null
-            0
+            score
 
-handler static AskedLibrary(caller: py::Object) for LibraryCaller:
-    def arity(rule: i64) -> i64:
-        catch PythonLibrary::arity(caller, rule):
+handler static AskedLibrary(caller: py::Object) for FeatureLibrary:
+    def arity(rule: usize) -> usize error[ComposingError]:
+        catch PythonLibrary::arity(caller, rule.i64()):
             count: count
-            error _: -1
+            error _: raise ComposingError.Stopped
 
-    def type_at(rule: i64, place: i64) -> i64:
-        catch PythonLibrary::type_at(caller, rule, place):
+    def taken(rule: usize, input: usize) -> usize error[ComposingError]:
+        catch PythonLibrary::type_at(caller, rule.i64(), input.i64()):
             number: number
-            error _: -1
+            error _: raise ComposingError.Stopped
 
-    def score(rule: i64, score: mutable f64&) -> i64:
-        catch PythonLibrary::score(caller, rule, score):
-            answer: answer
-            error _: -1
+    def given(rule: usize) -> usize error[ComposingError]:
+        catch PythonLibrary::type_at(caller, rule.i64(), -1):
+            number: number
+            error _: raise ComposingError.Stopped
+
+    def score(rule: usize) -> f64 error[ComposingError]:
+        catch PythonLibrary::score(caller, rule.i64()):
+            score: score
+            error _: raise ComposingError.Stopped
 
 # Each feature as its rule or -1 - n for seed n, its type, how many features it is applied to, and these.
 def compose_features(seeds: view[i64], rules: i64, targets: view[i64], depth: i64, features: i64, entries: i64, scored: bool, caller: py::Object) -> darray[i64] error[ComposingError] can[Memory.Allocate, Abort.Panic]:
-    limits: ComposingLimits = ComposingLimits{depth: depth, features: features, entries: entries, scored: scored}
-    can LibraryCaller with AskedLibrary(caller):
-        made: ComposedFeatures = try Composing::composed(seeds, rules, targets, &limits)
-        return listed(&made)
+    raise ComposingError.Malformed if rules < 0 or depth < 0 or features < 1 or entries < 0 or (any seed in seeds where seed < 0) or (any target in targets where target < 0)
+    limits: ComposingLimits = ComposingLimits{depth: depth.usize(), features: features.usize(), entries: entries.usize(), scored: scored}
+    given: darray[usize] = [seed.usize() for seed in seeds]
+    wanted: darray[usize] = [target.usize() for target in targets]
+    can FeatureLibrary with AskedLibrary(caller):
+        made: darray[ComposedFeature] = try FeatureComposing::composed(given[:], rules.usize(), wanted[:], limits)
+        return listed(made[:])
 
-def listed(made: ComposedFeatures&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-    for feature in 0..<made.rules.count |numbers: darray[i64] = []| -> numbers:
-        numbers.extend([made.rules[feature], made.types[feature], Rows::size(&made.parts, feature.i64())])
-        numbers.extend(Rows::row(&made.parts, feature.i64()))
+def listed(made: view[ComposedFeature]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+    for feature in made |numbers: darray[i64] = []| -> numbers:
+        match feature.origin:
+            FeatureOrigin.Seed(number): numbers.extend([-1 - number.i64(), feature.given.i64(), 0])
+            FeatureOrigin.Applied(rule, applied):
+                numbers.extend([rule.i64(), feature.given.i64(), applied.count.i64()])
+                numbers.extend([part.i64() for part in applied])
 
 # The numbers of a list of types, equal ones alike.
 def number_types(types: py::Object, numbers: py::Object) -> darray[i64] error[NumberingError] can[Memory.Allocate, Abort.Panic]:

@@ -20,7 +20,7 @@ rules are kept by their types before these are asked for.
 end in `parts`. `sizes` gets how many numbers there are for `features` and `parts`; status 87 says that they do not fit.
 """
 include "../handles.elisa.inc"
-include "../../features/composing.elisa.inc"
+include "../../public/learned/feature_composing.elisa"
 
 struct ElisaAgentComposingLimits layout(c):
     depth: i64
@@ -49,31 +49,48 @@ module FeatureInterface:
                 ComposingError.Stopped: Stopped
                 ComposingError.Unscored: Unscored
 
-        def asked(entry: void&, context: uintptr, question: i64, rule: i64, place: i64) -> i64 can[Abort.Panic, Unsafe.PointerCast]:
+        # An answer below 0 stops.
+        def told(answer: i64) -> usize error[ComposingError]:
+            raise ComposingError.Stopped if answer < 0
+            answer.usize()
+
+        def asked(entry: void&, context: uintptr, question: i64, rule: usize, place: i64) -> usize error[ComposingError] can[Abort.Panic, Unsafe.PointerCast]:
             nothing: mutable f64 = 0.0
-            entry.call_as[fn(uintptr, i64, i64, i64, mutable f64&) -> i64](context, question, rule, place, &nothing) can[Unsafe.PointerCast]
+            try told(entry.call_as[fn(uintptr, i64, i64, i64, mutable f64&) -> i64](context, question, rule.i64(), place, &nothing) can[Unsafe.PointerCast])
 
-        handler static CalledLibrary(entry: void&, context: uintptr) for LibraryCaller:
-            def arity(rule: i64) -> i64:
-                asked(entry, context, 0, rule, -1)
+        def scored(entry: void&, context: uintptr, rule: usize) -> f64 error[ComposingError] can[Abort.Panic, Unsafe.PointerCast]:
+            score: mutable f64 = 0.0
+            _: usize = try told(entry.call_as[fn(uintptr, i64, i64, i64, mutable f64&) -> i64](context, 2, rule.i64(), -1, &score) can[Unsafe.PointerCast])
+            score
 
-            def type_at(rule: i64, place: i64) -> i64:
-                asked(entry, context, 1, rule, place)
+        handler static CalledLibrary(entry: void&, context: uintptr) for FeatureLibrary:
+            def arity(rule: usize) -> usize error[ComposingError]:
+                try asked(entry, context, 0, rule, -1)
 
-            def score(rule: i64, score: mutable f64&) -> i64:
-                entry.call_as[fn(uintptr, i64, i64, i64, mutable f64&) -> i64](context, 2, rule, -1, score) can[Unsafe.PointerCast]
+            def taken(rule: usize, input: usize) -> usize error[ComposingError]:
+                try asked(entry, context, 1, rule, input.i64())
 
-        def held(made: ComposedFeatures&) -> HeldFeatures can[Memory.Allocate, Abort.Panic]:
+            def given(rule: usize) -> usize error[ComposingError]:
+                try asked(entry, context, 1, rule, -1)
+
+            def score(rule: usize) -> f64 error[ComposingError]:
+                try scored(entry, context, rule)
+
+        def held(made: view[ComposedFeature]) -> HeldFeatures can[Memory.Allocate, Abort.Panic]:
             region memory(4096)
-            HeldFeatures{
-                memory: move memory, features: [number for feature in 0..<made.rules.count for number in [made.rules[feature], made.types[feature], made.parts.ends[feature]]],
-                parts: made.parts.values[:].clone()
-            }
+            features, parts =
+                for feature in made |features: darray[i64] = [], parts: darray[i64] = []| -> (features, parts):
+                    match feature.origin:
+                        FeatureOrigin.Seed(number): features.extend([-1 - number.i64(), feature.given.i64(), parts.count.i64()])
+                        FeatureOrigin.Applied(rule, applied):
+                            parts.extend([part.i64() for part in applied])
+                            features.extend([rule.i64(), feature.given.i64(), parts.count.i64()])
+            HeldFeatures{memory: move memory, features: features.clone(), parts: parts.clone()}
 
-        def composed(seeds: view[i64], rules: i64, targets: view[i64], limits: ComposingLimits&, ask: void&, context: uintptr) -> HeldFeatures error[ComposingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            can LibraryCaller with CalledLibrary(ask, context):
-                made: ComposedFeatures = try Composing::composed(seeds, rules, targets, limits)
-                return held(&made)
+        def composed(seeds: view[usize], rules: usize, targets: view[usize], limits: ComposingLimits, ask: void&, context: uintptr) -> HeldFeatures error[ComposingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can FeatureLibrary with CalledLibrary(ask, context):
+                made: darray[ComposedFeature] = try FeatureComposing::composed(seeds, rules, targets, limits)
+                return held(made[:])
 
         def write(numbers: view[i64], output: mutable view[i64]) -> void can[Abort.Panic]:
             output[0:numbers.len] <- numbers
@@ -81,8 +98,11 @@ module FeatureInterface:
     public:
         def compose(seeds: view[i64], rules: i64, targets: view[i64], limits: ElisaAgentComposingLimits&, ask: uintptr, context: uintptr, features: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if ask == 0 or features.len != 1
-            wanted: ComposingLimits = ComposingLimits{depth: limits.depth, features: limits.features, entries: limits.entries, scored: limits.scored != 0}
-            catch composed(seeds, rules, targets, &wanted, (ask.cast[void&] can Unsafe.PointerCast), context):
+            return Malformed if rules < 0 or limits.depth < 0 or limits.features < 1 or limits.entries < 0 or (any seed in seeds where seed < 0) or (any target in targets where target < 0)
+            wanted: ComposingLimits = ComposingLimits{depth: limits.depth.usize(), features: limits.features.usize(), entries: limits.entries.usize(), scored: limits.scored != 0}
+            given: darray[usize] = [seed.usize() for seed in seeds]
+            aims: darray[usize] = [target.usize() for target in targets]
+            catch composed(given[:], rules.usize(), aims[:], wanted, (ask.cast[void&] can Unsafe.PointerCast), context):
                 made: Handles::settled[HeldFeatures](move made, features)
                 error reason: status(reason)
 

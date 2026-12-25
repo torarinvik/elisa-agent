@@ -59,6 +59,7 @@ headers of Python, which it does not notice.
 | Learning signs, credit and answers by their parts, and following blocks with few looks, each also from a file | Native; Python calls it, C cannot yet | no | `tests/learning`, `tests/native/saved` |
 | Learning value models from examples: tables, intervals, cuts along directions, products, prototypes, lines, affine maps and curves; found, tested, kept as bytes and installed as experts | Native (`public/learned/models.elisa`); Python learns, keeps and asks them (`nca.learning.learned`) and cannot install one in a `Kernel` yet | no | `tests/native/programs` |
 | Which parts of many tasks are worth an expert of their own, and how large experts should be | Native (`public/planning/shared_parts.elisa`); Python gives numbers to the parts and users of its caller | no | `tests/native/programs`, `tests/test_granularity.py` |
+| Acquiring interfaces between experts: bridges, heads, companions, composed features, trees with features proposed on the way, and merged answers | Native for Elisa programs (`public/learned`), which have the experts and what fits them; Python passes on its functions (`nca.learning.interfaces`, `features`, `discovery`) | yes | `tests/native/proposing`, `tests/learning` |
 | Learning specialists for the cases on which an expert errs | Native (`public/learned/regions.elisa`); Python passes on the functions that learn them | no | `tests/native/regional_experts.elisa`, `tests/learning` |
 | Retained cases, gates, readiness and surprises | Native; Python holds the routes, the graph and the loops of consolidation | yes | `make -C src/nca/native/interface test`, `tests/interface/test_learner.py`, `tests/retention` |
 | Decisions from outcomes: sign tests, promotion among challengers, audits, failure and verifier bounds | Native; Python holds the loops of promotion and of walks over risks | yes | `make -C src/nca/native/interface test`, `tests/evidence/test_native_decisions.py` |
@@ -152,6 +153,11 @@ folders, beside the sources of Elisa Learn. The comment that opens each module s
 | Match a type to a contract's, or fill in its variables | `planning/type_texts.elisa` | `TypeTexts::matched`, `instance`, `variables` |
 | Say how often what is learned may be wrong | `certified_acquiring.elisa` | `CertifiedAcquirers::opened` |
 | Learn a program from examples | `learned/programs.elisa` | `LearnedPrograms::learned`, `install` |
+| Let what one expert says stand for what another says | `learned/bridging.elisa` | `Bridging::routes`, handling `BridgeBuilder` |
+| Fit heads on features, and refine these where no head is right | `learned/heads.elisa` | `HeadSearch::searched`, handling `HeadFitter` |
+| Find what tells apart the cases that a feature leaves together | `learned/companions.elisa` | `Companions::refined`, handling `CompanionObserver` |
+| Compose features by the types of transformations | `learned/feature_composing.elisa` | `FeatureComposing::composed_by`; `composed`, handling `FeatureLibrary` |
+| Grow a tree that thinks of features on the way, or merge answers into codes | `learned/fitting.elisa` | `LearnedFitting::grown`, handling `FeatureProposer`; `merged` |
 | Learn a model of one value | `learned/models.elisa` | `LearnedModels::learned`, `install`, and run plans with `OfModels` |
 | Keep either and open it again | the same | `ProgramImages::saved`, `opened`; `ModelImages::saved`, `opened` |
 | Learn specialists where an expert errs | `learned/regions.elisa` | `LearnedRegions::offers`, handling `RegionLearner` |

@@ -104,20 +104,20 @@ module PythonExperts:
 
 # What a function raises ends the call.
 handler static AskedFeatures(caller: py::Object) for FeatureCaller:
-    def value(feature: i64, case: i64) -> i64:
+    def value(feature: i64, case: i64) -> i64 error[TreeError]:
         catch PythonExperts::value(caller, feature, case):
             number: number
-            error _: -1
+            error _: raise TreeError.Stopped
 
-    def propose(cases: view[i64]) -> i64:
+    def propose(cases: view[i64]) -> i64 error[TreeError]:
         catch PythonExperts::propose(caller, cases):
             count: count
-            error _: -1
+            error _: raise TreeError.Stopped
 
-    def cost(feature: i64) -> f64:
+    def cost(feature: i64) -> f64 error[TreeError]:
         catch PythonExperts::cost(caller, feature):
             cost: cost
-            error _: -1.0
+            error _: raise TreeError.Stopped
 
 handler static AskedExperts(caller: py::Object) for ExpertJudge:
     def right(expert: i64, case: i64) -> i64:

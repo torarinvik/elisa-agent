@@ -4362,7 +4362,7 @@ strict floating-point compilation for conservative numeric bounds.
 | `passing.elisa` | `learning.foresight`, `learning.passing`: how long an action lasts, teaching to a count of paid runs, chains of learners and exact ratios |
 | `wholes.elisa` | `learning.wholes`: which parts of a whole are to blame, and choosers heard in turn |
 | `stored_values.elisa` | `value_codec`: values in the form in which they are stored, and the order of a table's entries |
-| `discovery.elisa` | `learning.discovery`, `learning.interfaces`: trees, corrections, choices among experts, bridges, heads, companions, quotients and the states of trees as a type, and what an expert made of others costs and may do (`public/combined_experts.elisa`) |
+| `discovery.elisa` | `learning.discovery`, `learning.interfaces`: trees, corrections, choices among experts, bridges, heads, companions, quotients and the states of trees as a type, and what an expert made of others costs and may do (`public/combined_experts.elisa`); the bridges, heads and companions are `public/learned/bridging.elisa`, `heads.elisa` and `companions.elisa` |
 | `choosing.elisa` | `choosing`, `exploring`: keys, the order of asking, offers weighed, the allowance for exploring and what to practise. `ChoiceSteps` (`choosing/choices.elisa.inc`) runs a step for `choosing.Chooser`, for Elisa programs and for C |
 | `hypotheses.elisa` | `exploring.hypotheses`: hypotheses and their entries, and the tests worth making. Python's equal values are one; `hypotheses/written.elisa.inc` numbers values for Elisa and C by what they are written as |
 | `results.elisa` | `cache.ResultCache`: which results of pure experts are kept within a limit, how often one is checked and which experts are refuted (§28.5, §32.3) |

@@ -6,6 +6,7 @@ Growing trees, cutting numbers into intervals, correcting experts and fitting di
 include "../../learned/cases.elisa.inc"
 include "../../discovery/trees.elisa.inc"
 include "../../discovery/corrections.elisa.inc"
+include "../../discovery/quotients.elisa.inc"
 include "../../vectors/directions.elisa.inc"
 include "../../vectors/regressions.elisa.inc"
 include "../../vectors/affine.elisa.inc"

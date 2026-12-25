@@ -235,7 +235,6 @@ module FeatureTrees:
 
         # Asks the features from `first` below `count` about the cases of a node.
         def ask_features(tree: mutable FeatureTree&, node: i64, count: i64) -> void error[TreeError] can[FeatureCaller, Memory.Allocate, Abort.Panic]:
-            raise TreeError.Stopped if count < 0
             raise TreeError.Malformed if count < Columns::count(&tree.columns)
             while Columns::count(&tree.columns) < count |tree|:
                 try Columns::ask(&tree.columns, node, Rows::row(&tree.members, node), tree.labels.count.i64())
@@ -243,7 +242,7 @@ module FeatureTrees:
 
         def propose_features(tree: mutable FeatureTree&, node: i64) -> void error[TreeError] can[FeatureCaller, Memory.Allocate, Abort.Panic]:
             before: i64 = Columns::count(&tree.columns)
-            try ask_features(tree, node, FeatureCaller.propose(Rows::row(&tree.members, node)))
+            try ask_features(tree, node, (try FeatureCaller.propose(Rows::row(&tree.members, node))))
             tree.nodes[node].offer <- add_offer(tree, tree.nodes[node].offer, -1, before)
 
         def add_node(tree: mutable FeatureTree&, parent: i64, offer: i64, start: usize, end: usize) -> void can[Memory.Allocate, Abort.Panic]:
@@ -334,8 +333,8 @@ module FeatureTrees:
         def followed(tree: FeatureTree&) -> i64 error[TreeError] can[FeatureCaller, Abort.Panic]:
             while tree.nodes[node].feature >= 0 |node: i64 = 0| -> node:
                 next: i64 =
-                    value: i64 = FeatureCaller.value(tree.nodes[node].feature, 0)
-                    raise TreeError.Stopped if value < 0
+                    value: i64 = try FeatureCaller.value(tree.nodes[node].feature, 0)
+                    raise TreeError.Malformed if value < 0
                     NumberMaps::found(&tree.entries, node * tree.labels.count.i64() + value, -1) if value < tree.labels.count.i64() else -1
                 break if next < 0
                 node <- next
