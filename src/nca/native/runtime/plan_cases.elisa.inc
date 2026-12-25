@@ -239,5 +239,4 @@ module PlanCases:
                 rows: CaseRows = CaseRows{values: cases.values.clone(), types: types, owners: [case for case in 0..<cases.count], cases: [case for case in 0..<cases.count if experts.followed]}
                 demands: darray[CaseDemand] = [wanted for _ in 0..<cases.count] if experts.unread != null else []
                 worked_out(plan, experts, plan.root, &rows, demands[:], &spending) can Global{Read,Write}
-            for case, answer in messages.enumerate() |answers: darray[Kernels::HostedAnswer?] = []| -> answers:
-                answers.push(Kernels::HostedAnswer{message: answer, calls: spending.calls[case], cost: spending.funds[case]} if not spending.stopped[case] else null)
+            [(Kernels::HostedAnswer{message: answer, calls: spending.calls[case], cost: spending.funds[case]} if not spending.stopped[case] else null) for case, answer in messages.enumerate()]

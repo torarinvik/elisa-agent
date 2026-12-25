@@ -104,8 +104,7 @@ module KernelPlans:
             for place in 0..<size.nodes |table|:
                 row: view[i64] = part.nodes[6 * place:6 * place + 6]
                 table.nodes.extend([row[0], row[1], row[2] + expert if row[0] == 2 else row[2], row[3] + link, row[4], row[5]][:])
-            for child in part.links[0:size.links] |table|:
-                table.links.push(child + node)
+            table.links.extend([child + node for child in part.links[0:size.links]])
             table.experts.extend(part.experts[0:size.experts])
             for first in part.slots.first[0:size.nodes] |table, before: i64 = table.slots.types.ends.count.i64()|:
                 table.slots.first.push(before + first)
