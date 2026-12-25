@@ -5,31 +5,7 @@ A node is a number that the caller gives. The caller says which nodes one is mad
 kept. A node that several others are made of is kept once.
 """
 include "../planner/rows.elisa.inc"
-
-error GraphError:
-    # A node is made of itself.
-    Cycle
-    # A node of a tree is a child twice, or the root is one.
-    Shared
-    # A node of a table leads to itself, to one before it or to none that there is.
-    Backward
-    # A table has no nodes, or one asks a feature that there is not.
-    Malformed
-    # The caller ended the walk.
-    Stopped
-
-effect GraphLinks:
-    # Adds the nodes that a node is made of in their order. An answer below 0 ends the walk.
-    def parts(node: i64, found: mutable darray[i64]&) -> i64
-
-effect GraphKeeper:
-    # Keeps a node, all of whose parts are kept. An answer below 0 ends the walk.
-    def keep(node: i64) -> i64
-
-# The nodes of a tree, each before its children, and where the children of each begin. They stand one after another.
-struct TreeTable:
-    nodes: mutable darray[i64]
-    firsts: mutable darray[i64]
+include "../public/learned/graph_types.elisa"
 
 module GraphWalks:
     private:
@@ -46,7 +22,8 @@ module GraphWalks:
         # The parts of a node as its caller has them.
         def parts_of(node: i64) -> darray[i64] error[GraphError] can[GraphLinks, Memory.Allocate]:
             parts: mutable darray[i64] = []
-            raise GraphError.Stopped if GraphLinks.parts(node, &parts) < 0
+            _ = |parts|
+                try GraphLinks.parts(node, &parts)
             parts
 
         # Has every node kept that the roots are made of, and they themselves, each after its parts and these in their order.
@@ -58,7 +35,7 @@ module GraphWalks:
                 node: i64 = entry / 2
                 state: i64 = NumberMaps::found(&states, node, 0)
                 if entry % 2 == 1:
-                    raise GraphError.Stopped if GraphKeeper.keep(node) < 0
+                    try GraphKeeper.keep(node)
                     NumberMaps::put(&states, node, Kept)
                 elif state != Kept:
                     raise GraphError.Cycle if state == Open

@@ -44,14 +44,12 @@ module GraphInterface:
             Success
 
         handler static ListedParts(parts: view[i64], ends: view[i64]) for GraphLinks:
-            def parts(node: i64, found: mutable darray[i64]&) -> i64:
+            def parts(node: i64, found: mutable darray[i64]&) -> void error[GraphError]:
                 found.extend(parts[(ends[node - 1] if node > 0 else 0):ends[node]])
-                0
 
         handler static ListedOrder(kept: mutable KeptOrder&) for GraphKeeper:
-            def keep(node: i64) -> i64:
+            def keep(node: i64) -> void error[GraphError]:
                 kept.nodes.push(node)
-                0
 
     public:
         def order(roots: view[i64], parts: view[i64], ends: view[i64], order: mutable view[i64], count: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:

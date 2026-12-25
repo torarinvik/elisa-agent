@@ -138,6 +138,10 @@ folders, beside the sources of Elisa Learn. The comment that opens each module s
 | Plan in a world of the program's own | `acting/prospects.elisa` | `Prospecting::opened`, `chosen`, `worth`, handling `ActingWorld` |
 | Tell what another wants, and what it does next | `acting/watching.elisa`, `acting/path_values.elisa` | `Watchers::opened`, `seen`, `weights`, `expected`; `PathValues::learned`, `foreseen` |
 | Measure a choice, and keep floors | `acting/meaningful_choices.elisa`, `acting/floors.elisa` | `MeaningfulChoices::measured`, handling `EntityWorlds`; `Floors::weighed`, `chosen` |
+| Tell whether two structures are the same but for the names of their parts | `relations/structures.elisa` | `Structures::renaming`, `may_be_alike` |
+| Keep a graph of parts in order, and write a tree as a table | `learned/part_graphs.elisa` | `PartGraphs::keep`, `tree`, handling `GraphLinks`, `GraphKeeper` |
+| Make a type of what a tree learned to tell apart | `learned/tree_states.elisa` | `TreeStateTypes::coded`, `meaning` |
+| Choose the inputs in which most is read that was never met | `searching/unmet_inputs.elisa` | `UnmetInputs::chosen` |
 | Find the actions that can be carried on for longest | `acting/looking_ahead.elisa` | `ActionsAhead::furthest`, handling `SituationsAhead` |
 | Pass a skill along a chain of learners, counting the lessons of paid runs | `teaching/passing_on.elisa` | `PassingOn::taught`, `chained`, handling `LessonRuns`, `ChainedPupils` |
 | Regulate when keys may change, and learn why they surprise and when something new is due | `learned/key_regulation.elisa` | `ReadyKeys::observed`, `called`, `shares`, `KeySurprises::reason`, `due` |

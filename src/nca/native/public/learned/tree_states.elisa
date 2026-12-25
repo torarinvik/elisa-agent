@@ -1,0 +1,61 @@
+"""
+What a tree learned to tell apart, as a type of its own (THEORY §36.8). Nodes to which as many cases of each label came, and that
+answer the same label, are one state, whatever the order of the cases or of the nodes.
+
+    learned: LearnedStates = try TreeStateTypes::coded(nodes[:])
+    meaning: darray[u8] = TreeStateTypes::meaning(&learned, target.spelling[:])
+
+`meaning` tells what the numbers of the states stand for, as canonical JSON (`canonical_values.elisa`), so that two programs that
+learned the same states give their type the same name.
+"""
+include "../internal/learned/states.elisa"
+
+error TreeStateError:
+    # A label or the type that the tree answers is empty.
+    Empty
+
+struct CountedLabel:
+    # The label as canonical JSON.
+    label: view[u8]
+    cases: u32
+
+struct AnsweringNode:
+    # The label that the node answers, as canonical JSON.
+    chosen: view[u8]
+    counts: view[CountedLabel]
+
+struct LearnedStates:
+    held: TreeStates
+
+module TreeStateTypes:
+    private:
+        def listed(nodes: view[AnsweringNode]) -> NodeLabels can[Memory.Allocate, Abort.Panic]:
+            for node in nodes |labels: NodeLabels = NodeLabels{texts: WrittenKeys{bytes: [], ends: []}, counts: [], ends: []}| -> labels:
+                add(&labels, CountedLabel{label: node.chosen, cases: 0})
+                for counted in node.counts |labels|:
+                    add(&labels, counted)
+                labels.ends.push(labels.counts.count.i64())
+
+        def add(labels: mutable NodeLabels&, counted: CountedLabel) -> void can[Memory.Allocate, Abort.Panic]:
+            labels.texts.bytes.extend(counted.label)
+            labels.texts.ends.push(labels.texts.bytes.count.i64())
+            labels.counts.push(counted.cases.i64())
+
+    public:
+        def coded(nodes: view[AnsweringNode]) -> LearnedStates error[TreeStateError] can[Memory.Allocate, Abort.Panic]:
+            raise TreeStateError.Empty if any node in nodes where node.chosen.len == 0 or any counted in node.counts where counted.label.len == 0
+            catch StateCodes::coded(&(listed(nodes))):
+                states: LearnedStates{held: states}
+                error _: raise TreeStateError.Empty
+
+        # The state of each node, by its number.
+        def states(learned: LearnedStates&) -> darray[usize] can[Memory.Allocate]:
+            [state.usize() for state in learned.held.codes]
+
+        def count(learned: LearnedStates&) -> usize:
+            learned.held.states.ends.count
+
+        # What the states mean, for a tree that answers `target`, a type as canonical JSON.
+        def meaning(learned: LearnedStates&, target: view[u8]) -> darray[u8] error[TreeStateError] can[Memory.Allocate, Abort.Panic]:
+            raise TreeStateError.Empty if target.len == 0
+            StateCodes::meaning(&learned.held, target)

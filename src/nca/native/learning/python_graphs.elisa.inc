@@ -350,19 +350,19 @@ module PythonTrees:
             try join(caller, kinds[:], rows, nodes, &children)
 
 handler static AskedLinks(caller: py::Object, nodes: py::Object, numbers: py::Object) for GraphLinks:
-    def parts(node: i64, found: mutable darray[i64]&) -> i64:
+    def parts(node: i64, found: mutable darray[i64]&) -> void error[GraphError]:
         catch PythonGraphs::add_parts(caller, nodes, numbers, node, found):
-            _: 0
-            error _: -1
+            _: return
+            error _: raise GraphError.Stopped
 
 handler static AskedKeeper(caller: py::Object, nodes: py::Object, numbers: py::Object, kept: py::Object) for GraphKeeper:
-    def keep(node: i64) -> i64:
+    def keep(node: i64) -> void error[GraphError]:
         catch PythonGraphs::keep(caller, nodes, numbers, kept, node):
-            _: 0
-            error _: -1
+            _: return
+            error _: raise GraphError.Stopped
 
 handler static TreeLinks(nodes: py::Object, numbers: py::Object) for GraphLinks:
-    def parts(node: i64, found: mutable darray[i64]&) -> i64:
+    def parts(node: i64, found: mutable darray[i64]&) -> void error[GraphError]:
         catch PythonTrees::add_children(nodes, numbers, node, found):
-            _: 0
-            error _: -1
+            _: return
+            error _: raise GraphError.Stopped

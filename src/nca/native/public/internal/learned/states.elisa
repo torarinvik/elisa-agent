@@ -1,0 +1,6 @@
+"""
+Not an interface: programs neither include this file nor name anything it brings, which changes without notice.
+
+The states that a tree learned to tell apart.
+"""
+include "../../../discovery/states.elisa.inc"
