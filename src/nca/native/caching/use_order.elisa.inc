@@ -17,8 +17,7 @@ module UseOrders:
         # Takes in a place that is not in the order, as the one used last. There may be places that are never in it.
         def entered(order: mutable UseOrder&, place: i64) -> void can[Memory.Allocate, Abort.Panic]:
             requires place >= 0
-            while order.neighbours.count.i64() <= place |order|:
-                order.neighbours.push(UseNeighbours{earlier: -1, later: -1})
+            order.neighbours.extend([UseNeighbours{earlier: -1, later: -1} for _ in order.neighbours.count.i64()..<(place + 1)])
             order.neighbours[place] <- UseNeighbours{earlier: order.newest, later: -1}
             if order.newest < 0:
                 order.oldest <- place

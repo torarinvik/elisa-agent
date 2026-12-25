@@ -40,8 +40,7 @@ module KernelChannels:
     private:
         # The entry of each input, or null where one has none.
         def entries_of(memory: mutable WorkingMemory&, given: view[RememberedInput]) -> darray[darray[u8]]? error[MemoryError] can[StoreAccess, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            for input in given |entries: darray[darray[u8]] = []| -> entries:
-                entries.push(get (try WorkingMemories::at(memory, input.channel, WorkingMemories::step(memory) - input.age)) else return null)
+            [get (try WorkingMemories::at(memory, input.channel, WorkingMemories::step(memory) - input.age)) else return null for input in given]
 
         def values_of[@entries](given: view[RememberedInput], entries: darray[darray[u8]]& @entries) -> darray[Kernels::Value] @entries can[Memory.Allocate, Abort.Panic]:
             [Kernels::Value{type_name: input.type_name, bytes: entries[place][:]} for place, input in given.enumerate()]

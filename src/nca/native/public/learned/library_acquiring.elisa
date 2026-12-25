@@ -125,7 +125,7 @@ module LibraryAcquirers:
                 noted(&made, fit, levels[0], room[:])
 
         # The parameters that a decision admitted, or nothing.
-        def parameters_of(made: LibraryDecisions&, index: usize) -> view[u8] can[Abort.Panic]:
+        def parameters_of[@r](made: LibraryDecisions& @r, index: usize) -> view[u8] @r can[Abort.Panic]:
             made.parameters[(made.ends[index - 1] if index > 0 else 0):made.ends[index]]
 
     private:

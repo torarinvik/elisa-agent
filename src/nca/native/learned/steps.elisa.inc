@@ -46,8 +46,7 @@ module LearnedSteps:
         # Goes on at one of so many steps, which `targets` receives once they are written. Gives where they stand in it.
         def branch(written: mutable WrittenSteps&, operation: OperationNumber, operand: i64, many: i64) -> usize can[Memory.Allocate, Abort.Panic]:
             ways: usize = written.targets.count
-            for _ in 0..<many |written|:
-                written.targets.push(-1)
+            written.targets.extend([-1 for _ in 0..<many])
             _ = |written|
                 operands: i64[1] = [operand]
                 written.steps.push(Step.Branch(operation, lent(written, operands[:]), 1, ways.i64(), many))

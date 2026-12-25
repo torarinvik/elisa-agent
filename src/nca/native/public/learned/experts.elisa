@@ -146,13 +146,15 @@ module LearnedExperts:
                 Learned.Measured(measurement, work): [measurement]
                 Learned.Applied(work): []
                 Learned.Combined(head, features):
-                    for feature in features |experts: darray[ExpertNumber] = [head]| -> experts:
-                        experts.push(feature)
+                    experts: mutable darray[ExpertNumber] = [head]
+                    experts.extend(features)
+                    experts
                 Learned.Joint(left, right): [left, right]
                 Learned.Corrected(incumbent, feature, labels): [incumbent, feature]
                 Learned.Regional(incumbent, feature, regions):
-                    for region in regions |experts: darray[ExpertNumber] = [incumbent, feature]| -> experts:
-                        experts.push(region.target)
+                    experts: mutable darray[ExpertNumber] = [incumbent, feature]
+                    experts.extend([region.target for region in regions])
+                    experts
                 Learned.Tree(features, nodes): features.clone()
 
         def none() -> LearnedParts can[Memory.Allocate]:

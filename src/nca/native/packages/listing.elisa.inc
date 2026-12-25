@@ -23,7 +23,7 @@ module PackageListings:
         def count(listing: PackageListing&) -> usize:
             listing.ends.count / Columns
 
-        def text(listing: PackageListing&, package: usize, column: usize) -> view[u8] can[Abort.Panic]:
+        def text[@r](listing: PackageListing& @r, package: usize, column: usize) -> view[u8] @r can[Abort.Panic]:
             index: usize = package * Columns + column
             listing.texts[(0 if index == 0 else listing.ends[index - 1]).usize():listing.ends[index].usize()]
 

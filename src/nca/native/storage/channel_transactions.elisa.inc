@@ -56,8 +56,7 @@ extend IndexedPages:
                             next, recycle = |data|
                                 encoded: PackedFrame = packed_frame(&frame, &step.batches, step.clock)
                                 start: u64 = original.end_offset + data.count.u64()
-                                for byte in encoded.data |data|:
-                                    data.push(byte)
+                                data.extend(encoded.data)
                                 (try frame_entries(&frame, start, encoded.rows[:], encoded.data[:], budget, spare), start > original.end_offset)
                             # Never recycle the original snapshot needed for publication.
                             spare <- directory.entries if recycle else []
@@ -88,8 +87,7 @@ extend IndexedPages:
                     entries.push(PageExtent{channel: item.channel, address: item.address, offset: original.end_offset + data.count.u64(), length: item.length, checksum: item.checksum})
                     start: usize = (item.offset - original.end_offset).usize()
                     raise RootError.Corrupt if start > pending.len or item.length > (pending.len - start).u64()
-                    for byte in pending[start:start + item.length.usize()] |data|:
-                        data.push(byte)
+                    data.extend(pending[start:start + item.length.usize()])
 
 include "./journal_layout.elisa.inc"
 

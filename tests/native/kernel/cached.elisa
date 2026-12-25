@@ -48,8 +48,7 @@ def refused(kernel: mutable Kernel&, expert: ExpertNumber) -> bool can[Memory.Al
 
 def sequence(values: view[u8]) -> darray[u8] can[Memory.Allocate]:
     for value in values |bytes: darray[u8] = [values.len.u8(), 0, 0, 0, 0, 0, 0, 0]| -> bytes:
-        for size in [1, 0, 0, 0, 0, 0, 0, 0] |bytes|:
-            bytes.push(size)
+        bytes.extend([1, 0, 0, 0, 0, 0, 0, 0])
         bytes.push(value)
 
 # The attempt of the plan on a sequence, with a cache or without one.

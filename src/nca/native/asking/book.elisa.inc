@@ -59,8 +59,7 @@ module AskingBooks:
         const MostPlaces: i64 = 2147483648
 
         def grown(values: mutable darray[f64]&, count: usize) -> void can[Memory.Allocate]:
-            for _ in values.count..<count |values|:
-                values.push(0.0)
+            values.extend([0.0 for _ in values.count..<count])
 
         # Room for the answers judged at a place.
         def opened_place(book: mutable AskingBook&, place: i64) -> void error[AskingError] can[Memory.Allocate, Abort.Panic]:

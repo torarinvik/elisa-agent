@@ -210,10 +210,8 @@ module ProgramChooserImages:
             last: darray[i64] = try LearnerBytes::numbers_at(body, place)
             counts: darray[i64] = try LearnerBytes::numbers_at(body, place)
             raise SavedLearnerError.Damaged if confirmed.count != paid.count or times.count != last.count or usual.count != 1 or counts.count != 2
-            for number, count in confirmed.enumerate() |state|:
-                state.books.pay.rows.push(PayRow{confirmed: count, paid: paid[number]})
-            for number, count in times.enumerate() |state|:
-                state.books.looks.rows.push(LookRow{times: count, last: last[number]})
+            state.books.pay.rows.extend([PayRow{confirmed: count, paid: paid[number]} for number, count in confirmed.enumerate()])
+            state.books.looks.rows.extend([LookRow{times: count, last: last[number]} for number, count in times.enumerate()])
             state.books.pay.usual <- usual[0]
             state.books.pay.judged <- counts[0]
             state.books.looks.step <- counts[1]

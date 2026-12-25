@@ -47,8 +47,7 @@ module PayBooks:
         # An expert confirmed and was paid a share from nought to one.
         def noted(book: mutable PayBook&, number: i64, paid: f64) -> void can[Memory.Allocate, Abort.Panic]:
             requires number >= 0 and paid >= 0.0 and paid <= 1.0
-            while book.rows.count.i64() <= number |book|:
-                book.rows.push(PayRow{confirmed: 0, paid: 0.0})
+            book.rows.extend([PayRow{confirmed: 0, paid: 0.0} for _ in book.rows.count.i64()..<(number + 1)])
             book.rows[number].confirmed <- book.rows[number].confirmed + 1
             book.rows[number].paid <- book.rows[number].paid + paid
 
@@ -74,8 +73,7 @@ module LookBooks:
 
         def noted(book: mutable LookBook&, number: i64) -> void can[Memory.Allocate, Abort.Panic]:
             requires number >= 0
-            while book.rows.count.i64() <= number |book|:
-                book.rows.push(LookRow{times: 0, last: 0})
+            book.rows.extend([LookRow{times: 0, last: 0} for _ in book.rows.count.i64()..<(number + 1)])
             book.step <- book.step + 1
             book.rows[number] <- LookRow{times: book.rows[number].times + 1, last: book.step}
 
@@ -106,8 +104,7 @@ module ScoreBooks:
             requires number >= 0
             while book.counts.count.i64() <= number |book|:
                 book.counts.push(0)
-                for _ in 0..<(2 * book.width) |book|:
-                    book.scores.push(0.0)
+                book.scores.extend([0.0 for _ in 0..<(2 * book.width)])
             book.scores[2 * book.width * number.usize() + book.counts[number].usize() % (2 * book.width)] <- score
             book.counts[number] <- book.counts[number] + 1
 
@@ -148,6 +145,5 @@ module PracticeBooks:
 
         def practised(book: mutable PracticeBook&, number: i64) -> void can[Memory.Allocate, Abort.Panic]:
             requires number >= 0
-            while book.last.count.i64() <= number |book|:
-                book.last.push(0)
+            book.last.extend([0 for _ in book.last.count.i64()..<(number + 1)])
             book.last[number] <- book.turn

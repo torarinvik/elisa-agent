@@ -74,8 +74,7 @@ module SampledPools:
                 pools.positions.push(pools.positions[pools.positions.count - 1])
                 pools.positions[pools.positions.count - 2] <- 0
                 pools.whole <- false
-            for _ in pools.membership.count..<(store.cases.owners.count + 7) / 8 |pools|:
-                pools.membership.push(0)
+            pools.membership.extend([0 for _ in pools.membership.count..<(store.cases.owners.count + 7) / 8])
 
         # Put cases of a route behind its others, in a random order. One it had before is not added again.
         def added(pools: mutable SamplePools&, store: ReplayStore&, route: i64, cases: view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
@@ -128,8 +127,8 @@ module SampledPools:
             grown(pools, store)
             for route in 0..<pools.pools.count |records: darray[sview] = []| -> records:
                 position: usize = pools.positions[route].usize()
-                for case in (pools.pools[route].cases[:position] if drawn else pools.pools[route].cases[position:]) |records|:
-                    records.push(CaseNaming::name(&pools.names, case).sview()) if CaseNaming::is_named(&pools.names, case)
+                records.extend([CaseNaming::name(&pools.names, case).sview()
+                                for case in (pools.pools[route].cases[:position] if drawn else pools.pools[route].cases[position:]) if CaseNaming::is_named(&pools.names, case)])
 
         def withdrawn(pools: mutable SamplePools&, store: ReplayStore&, route: i64, cases: view[i64], retire: bool) -> i64 error[EpisodeError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
             requires StoreParts::is_route(store, route)

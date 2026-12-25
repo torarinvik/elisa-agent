@@ -90,8 +90,7 @@ module Composing:
             rows: mutable NumberRows = Rows::empty()
             _ = |rows|
                 for number in 0..<Sequences::count(sequences) |rows|:
-                    while rows.ends.count <= Sequences::symbols(sequences, number).len |rows|:
-                        rows.ends.push(0)
+                    rows.ends.extend([0 for _ in rows.ends.count..<(Sequences::symbols(sequences, number).len + 1)])
                     rows.ends[Sequences::symbols(sequences, number).len] <- rows.ends[Sequences::symbols(sequences, number).len] + 1
                 Rows::open(&rows, 0)
                 for number in 0..<Sequences::count(sequences) |rows|:

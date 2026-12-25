@@ -51,8 +51,7 @@ module PythonRecords:
             RecordCodec::decimal(real)
 
         def parents(value: py::Object) -> darray[darray[u8]] error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            for place in 0..<PyTuple_Size(value) |parents: darray[darray[u8]] = []| -> parents:
-                parents.push((try text(try PythonValues::item(value, place))).clone())
+            [(try text(try PythonValues::item(value, place))).clone() for place in 0..<PyTuple_Size(value)]
 
         def superseded(value: py::Object) -> view[u8] error[NumberingError] can[Unsafe.PointerCast]:
             return ""[:] if Py_IsNone(value) != 0
@@ -70,5 +69,4 @@ module PythonRecords:
             RecordInput{type_id: type_id.sview(), payload: payload, producer: producer.sview(), observed_at: observed[:].sview(), parents: ancestors, confidence: confidence[:].sview(), supersedes: try superseded(try part(record, "supersedes", held))}
 
         def read_all(records: py::Object, held: py::Object) -> darray[RecordInput] error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            for place in 0..<PyTuple_Size(records) |inputs: darray[RecordInput] = []| -> inputs:
-                inputs.push(try read((try PythonValues::item(records, place)), held))
+            [try read((try PythonValues::item(records, place)), held) for place in 0..<PyTuple_Size(records)]

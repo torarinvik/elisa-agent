@@ -33,8 +33,8 @@ def source_text(source: MessageSource) -> sview:
         MessageSource.Collected: "collected"
 
 def with_word(text: mutable darray[u8], word: view[u8]) -> darray[u8] can[Memory.Allocate]:
-    for letter in word |text| -> text:
-        text.push(letter)
+    text.extend(word)
+    text
 
 # A message as a text: its type, who gave it, its last byte as a character, and from which messages it came.
 def told(history: RunHistory&, number: MessageNumber) -> darray[u8] error[HistoryError] can[Memory.Allocate, Abort.Panic]:
@@ -63,8 +63,7 @@ def planned(kernel: mutable Kernel&, inputs: view[sview], output: sview) -> Kern
 # A sequence of single bytes.
 def sequence(values: view[u8]) -> darray[u8] can[Memory.Allocate]:
     for value in values |bytes: darray[u8] = [values.len.u8(), 0, 0, 0, 0, 0, 0, 0]| -> bytes:
-        for size in [1, 0, 0, 0, 0, 0, 0, 0] |bytes|:
-            bytes.push(size)
+        bytes.extend([1, 0, 0, 0, 0, 0, 0, 0])
         bytes.push(value)
 
 def answered(attempt: RecordedAttempt, number: i64, confidence: f64, calls: i64, cost: f64) -> bool:

@@ -58,8 +58,7 @@ module ReplayGates:
 
         # Both: nothing is judged before all evaluations are known to agree and to have `most_cases` different cases at most.
         def replayed(evaluations: view[RouteEvaluation], most_cases: i64) -> darray[RouteReplay] error[GateError] can[ReplayedCases, Memory.Allocate, Abort.Panic]:
-            for baseline in try baselines(evaluations, most_cases) |replays: darray[RouteReplay] = []| -> replays:
-                replays.push(try scored(baseline))
+            [try scored(baseline) for baseline in try baselines(evaluations, most_cases)]
 
         # Whether the change loses so many cases at most on each route. Without a route there is nothing to lose.
         def accepted(replays: view[RouteReplay], most_losses: i64) -> bool:

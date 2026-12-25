@@ -171,8 +171,8 @@ module StoreRoots:
             ((value >> (8 * shift).u64()) & 255).u8()
 
         def append_word(record: mutable darray[u8], value: u64) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
-            for shift in 0..<8 |record| -> record:
-                record.push(word_byte(value, shift.usize()))
+            record.extend([word_byte(value, shift.usize()) for shift in 0..<8])
+            record
 
         def read_word(bytes: view[u8], at: usize) -> u64 can[Abort.Panic]:
             requires bytes.len >= 8 and at <= bytes.len - 8

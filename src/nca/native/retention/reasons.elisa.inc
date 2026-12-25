@@ -107,8 +107,7 @@ module ReasonTables:
 
         def noted(table: mutable ReasonCases&, key: i64, failed: bool, familiar: bool) -> void can[Memory.Allocate, Abort.Panic]:
             requires key >= 0
-            while table.keys.count.i64() <= key |table|:
-                table.keys.push(nothing())
+            table.keys.extend([nothing() for _ in table.keys.count.i64()..<(key + 1)])
             case: u8 = (Failed if failed else 0) | (Familiar if familiar else 0)
             counted(&table.keys[key], case, 1)
             if table.keys[key].latest.count < table.latest:
@@ -135,8 +134,7 @@ module DueTables:
         # Take in a window's reason for a key. Gives whether a new expert is now due for it.
         def noted(table: mutable DueTable&, key: i64, reason: SurpriseReason) -> bool can[Memory.Allocate, Abort.Panic]:
             requires key >= 0
-            while table.held.count.i64() <= key |table|:
-                table.held.push(0)
+            table.held.extend([0 for _ in table.held.count.i64()..<(key + 1)])
             table.held[key] <- 0 if reason != SurpriseReason.UnknownContext and reason != SurpriseReason.LastingChange else (table.held[key] + 1 if table.held[key] < table.windows else table.windows)
             table.held[key] >= table.windows
 

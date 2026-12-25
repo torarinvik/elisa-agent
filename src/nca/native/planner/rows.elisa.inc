@@ -68,8 +68,7 @@ module Rows:
                     length: i64 = rows.ends[row]
                     rows.ends[row] <- every
                     every <- every + length
-            while rows.values.count.i64() < every |rows|:
-                rows.values.push(0)
+            rows.values.extend([0 for _ in rows.values.count.i64()..<every])
 
         # Puts a number into the next free place of a row that was opened.
         def put(rows: mutable NumberRows&, row: i64, value: i64) -> void can[Abort.Panic]:

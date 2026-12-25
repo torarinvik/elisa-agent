@@ -170,8 +170,9 @@ module GraphTape:
                                 if valid:
                                     value: darray[i64]& = &nodes[body].tokens
                                     raise EpisodeError.ResourceLimit if value.count.i64() >= type_cells
-                                    for token in value |result: mutable darray[i64] = [sequence]| -> result:
-                                        result.push(token)
+                                    result: mutable darray[i64] = [sequence]
+                                    result.extend(value)
+                                    result
                                 else:
                                     raise EpisodeError.InvalidContract
                             Node{type_handle: -1, opcode: -2, first: inputs, limit: inputs + 2, price: 0, tokens: tokens}
@@ -255,8 +256,7 @@ module GraphTape:
                 if item >= 0 and node.first < node.limit:
                     raise EpisodeError.ResourceLimit if node.limit - node.first + 1 > episode.tape_cells - pending.count.i64() - codes.count.i64()
                     pending.push(-1 - item)
-                    for offset in 0..<(node.limit - node.first) |pending|:
-                        pending.push(witness[node.limit - 1 - offset])
+                    pending.extend([witness[node.limit - 1 - offset] for offset in 0..<(node.limit - node.first)])
                 else:
                     raise EpisodeError.ResourceLimit if codes.count.i64() == episode.tape_cells
                     codes.push(node.opcode)
@@ -285,8 +285,7 @@ module GraphTape:
                     count += 1 if index == count
 
         def binding_widths(contracts: GraphContracts&) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-            for index, _ in contracts.ends.enumerate() |widths: mutable darray[i64] = []| -> widths:
-                widths.push(try binding_width(try rule_pattern(contracts, index.i64())))
+            [try binding_width(try rule_pattern(contracts, index.i64())) for index, _ in contracts.ends.enumerate()]
 
         def compile(witness: view[i64], givens: darray[PortType]&, experts: darray[PortExpert]&, episode: GraphEpisode, invocations: i64 = -1) -> Tape error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             try check_givens(givens, episode)
@@ -352,7 +351,6 @@ module GraphTape:
                 elif item >= 0 and node.first < node.limit:
                     raise EpisodeError.ResourceLimit if node.limit - node.first + 1 > episode.tape_cells - pending.count.i64() - codes.count.i64()
                     pending.push(-1 - item)
-                    for offset in 0..<(node.limit - node.first) |pending|:
-                        pending.push(witness[node.limit - 1 - offset])
+                    pending.extend([witness[node.limit - 1 - offset] for offset in 0..<(node.limit - node.first)])
                 else:
                     codes.push(node.opcode)

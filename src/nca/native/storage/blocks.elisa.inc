@@ -148,8 +148,8 @@ module DirectoryBlocks:
 
             def retain(entries: mutable darray[PageExtent], items: view[PageExtent]) -> darray[PageExtent]:
                 return entries if requested.links.count == 0
-                for item in items |entries| -> entries:
-                    entries.push(item) if LookupKeys::contains(requested, item)
+                entries.extend([item for item in items if LookupKeys::contains(requested, item)])
+                entries
 
         def scan(stream: mutable void&, header: DirectoryHeader) -> DirectoryIndex error[RootError] can[Selection, Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             requires header.root.length >= 16

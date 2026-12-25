@@ -200,8 +200,8 @@ module TypeTerms:
 
         # `text` with a name after it.
         def named(types: TypeTable&, name: i64, text: mutable darray[u8]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            for byte in WordTables::entry(&types.names, name) |text| -> text:
-                text.push(byte.u8())
+            text.extend([byte.u8() for byte in WordTables::entry(&types.names, name)])
+            text
 
         # `values` with one more at `place`.
         def inserted(values: view[i64], place: usize, value: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:

@@ -126,8 +126,7 @@ module WaypointLabels:
             passed: py::Object = get PySequence_Tuple(way) else raise NumberingError.Raised
             defer block:
                 Py_DecRef(passed)
-            for place in 0..<PyTuple_Size(passed) |found: darray[i64] = []| -> found:
-                found.push(try number_of((try PythonValues::item(passed, place)), numbers, states))
+            [try number_of((try PythonValues::item(passed, place)), numbers, states) for place in 0..<PyTuple_Size(passed)]
 
         def write(counts: WaypointCounts&, passed: view[i64], states: py::Object, into: py::Object) -> void error[NumberingError] can[Abort.Panic]:
             for state in passed:

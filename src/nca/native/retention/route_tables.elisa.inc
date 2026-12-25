@@ -71,8 +71,8 @@ module RouteTables:
                 _ = KeyTables::added(&held.names, 0, route.name[:])
                 kept_route(&held, route)
                 raise PlanRouteError.Ambiguous(place.i64()) if route.answers and not answers_now(&held.signatures, route.inputs, route.output, RouteNumber{number: place.i64()})
-                for known in try contents_of(&held, held.routes[place].experts[:]) |held|:
-                    held.contents.push(KnownContent{expert: known.expert, content: known.content.clone()})
+                held.contents.extend([KnownContent{expert: known.expert, content: known.content.clone()}
+                                      for known in try contents_of(&held, held.routes[place].experts[:])])
 
         # The same routes once more, so that one of the two can change.
         def copied(table: PlanRouteTables&) -> PlanRouteTables can[Memory.Allocate, Abort.Panic]:
@@ -122,8 +122,7 @@ module RouteTables:
             requires once.len == change.proposals.count
             raise PlanRouteError.Limits if limits.cases < 0 or limits.losses < 0 or (sum + cases.count.i64() for cases in once with sum: i64 = 0) > limits.cases
             judged: darray[JudgedProposal] =
-                for place, proposal in change.proposals.enumerate() |judged: darray[JudgedProposal] = []| -> judged:
-                    judged.push(try judged_proposal(table, place, proposal, once[place][:]))
+                [try judged_proposal(table, place, proposal, once[place][:]) for place, proposal in change.proposals.enumerate()]
             accepted: bool = all proposal in judged where proposal.retained.losses <= limits.losses and proposal.present.losses <= limits.losses
             if accepted:
                 try adopted(table, change)
@@ -176,8 +175,7 @@ module RouteTables:
             for place, proposal in change.proposals.enumerate() |table|:
                 table.routes[proposal.route.number].plan <- proposal.plan
                 table.routes[proposal.route.number].experts <- change.experts[place].clone()
-            for known in change.contents |table|:
-                table.contents.push(KnownContent{expert: known.expert, content: known.content.clone()})
+            table.contents.extend([KnownContent{expert: known.expert, content: known.content.clone()} for known in change.contents])
             table.contents <- still_asked(table)
 
         # What is known of the experts that any plan asks now.

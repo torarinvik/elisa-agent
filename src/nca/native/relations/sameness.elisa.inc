@@ -60,8 +60,7 @@ module SamenessSearch:
     # The queue with the three parts of `live` that the pair leaves added.
     def with_parts(queue: mutable darray[u8], live: view[u8], numbers: view[f64], width: usize, one: usize, other: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
         for part in 0..<3 |queue| -> queue:
-            for row in 0..<live.len |queue|:
-                queue.push(1 if live[row] == 1 and place_of(numbers[row * width + one], numbers[row * width + other]) == part else 0)
+            queue.extend([1 if live[row] == 1 and place_of(numbers[row * width + one], numbers[row * width + other]) == part else 0 for row in 0..<live.len])
 
     # The part two numbers put a judgement in: 0 both read and equal, 1 both read and
     # different, 2 not both read.

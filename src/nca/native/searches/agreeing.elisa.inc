@@ -85,8 +85,7 @@ module Agreements:
             counts.resize(0)
             for part in start(ends, family)..<ends[family] |counts, evaluations, most: i64 = 0| -> most:
                 answer: i64 = try answered(family.i64(), part, input, evaluations)
-                while counts.count.i64() <= answer |counts|:
-                    counts.push(0)
+                counts.extend([0 for _ in counts.count.i64()..<(answer + 1)])
                 counts[answer] <- counts[answer] + 1
                 most <- counts[answer] if counts[answer] > most else most
 

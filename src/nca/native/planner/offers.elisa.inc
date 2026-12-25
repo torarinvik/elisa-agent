@@ -81,14 +81,12 @@ module RequestOffers:
                 return if not TypeTerms::ground(types, output)
                 found.rules.push(rule)
                 found.outputs.push(output)
-            for input in 0..<inputs |found|:
-                found.places.push(search.tried[input] - 1)
+            found.places.extend([search.tried[input] - 1 for input in 0..<inputs])
 
         # Begins the rule that the search is at.
         def begin(rules: RuleTable&, search: mutable OfferSearch&, rule: i64) -> void can[Memory.Allocate, Abort.Panic]:
             search.values.resize(0)
-            for _ in 0..<Rows::size(&rules.variables, rule) |search|:
-                search.values.push(-1)
+            search.values.extend([-1 for _ in 0..<Rows::size(&rules.variables, rule)])
             search.tried.push(0)
 
         # Takes the search one step further with the rule it is at, or tells that it may not.

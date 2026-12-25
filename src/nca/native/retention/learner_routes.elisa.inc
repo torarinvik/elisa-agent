@@ -177,8 +177,7 @@ module LearnerRoutes:
             learner.routes.places.extend([version, judge])
             learner.routes.lost.push(0)
             learner.routes.screened.push(0)
-            for _ in 0..<4 |learner|:
-                learner.routes.tallies.push(0)
+            learner.routes.tallies.extend([0 for _ in 0..<4])
             learner.routes.lost.count.i64() - 1
 
         # Whether each named route may take the version named with it: none may lose more than MAX_LOSSES

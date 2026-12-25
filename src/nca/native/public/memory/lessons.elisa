@@ -38,8 +38,8 @@ module PageLessons:
                     else:
                         lessons.push(lesson_of(ledger.rows[row], touch.step, true))
                         PageLedgers::read(&ledger, row, touch.step)
-            for row in ledger.rows |lessons| -> lessons:
-                lessons.push(lesson_of(row, end, false))
+            lessons.extend([lesson_of(row, end, false) for row in ledger.rows])
+            lessons
 
     private:
         def lesson_of(row: LedgerRow, stop: i64, known: bool) -> PageLesson can[Abort.Panic]:

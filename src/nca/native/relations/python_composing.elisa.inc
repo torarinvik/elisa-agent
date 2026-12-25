@@ -50,8 +50,7 @@ module PythonComposing:
             defer block:
                 Py_DecRef(held)
             numbers: darray[i64] =
-                for at in 0..<PyTuple_Size(held) |numbers: darray[i64] = []| -> numbers:
-                    numbers.push(try PythonValues::whole(try PythonValues::item(held, at)))
+                [try PythonValues::whole(try PythonValues::item(held, at)) for at in 0..<PyTuple_Size(held)]
             Rows::add(places, numbers[:])
 
         # Where slots stand, by pairs of a slot and its place. The slots get the next numbers.
@@ -145,8 +144,7 @@ module PythonComposing:
         # Where the slots of each move go, a row for each.
         def move_rows(moves: py::Object, caller: py::Object, slots: i64) -> darray[i64] error[NumberingError] can[Memory.Allocate, Abort.Panic]:
             for at in 0..<PyTuple_Size(moves) |rows: darray[i64] = []| -> rows:
-                for slot in 0..<slots |rows|:
-                    rows.push(try moved_slot((try PythonValues::item(moves, at)), caller, slot))
+                rows.extend([try moved_slot((try PythonValues::item(moves, at)), caller, slot) for slot in 0..<slots])
 
         # The slot that a move takes another to, which gets a number.
         def moved_slot(mapping: py::Object, caller: py::Object, slot: i64) -> i64 error[NumberingError]:

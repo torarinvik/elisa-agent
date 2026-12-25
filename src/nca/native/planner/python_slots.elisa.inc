@@ -95,8 +95,7 @@ module PythonSlots:
             plans: py::Object = try PythonCalls::part(plan, "args")
             defer block:
                 Py_DecRef(plans)
-            for place in 0..<(try count_of(plans)) |arguments: darray[i64] = []| -> arguments:
-                arguments.push(try appended(held.plans, try PythonValues::item(plans, place)))
+            [try appended(held.plans, try PythonValues::item(plans, place)) for place in 0..<(try count_of(plans))]
 
         # The plans that fill the slots of an application, each with the types that its slot is called with.
         def fillings_of(held: SlottedHeld, plan: py::Object) -> darray[ScopedPlan] error[NumberingError] can[Memory.Allocate, Abort.Panic]:

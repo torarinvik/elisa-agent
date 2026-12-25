@@ -25,8 +25,7 @@ module LearningDepths:
             raise HorizonError.InvalidEpisode if context < 0 or context > learned.visits.count.i64()
             if context == learned.visits.count.i64():
                 learned.visits.push(0)
-                for _ in learned.depths |learned|:
-                    learned.losses.push(-1.0)
+                learned.losses.extend([-1.0 for _ in learned.depths])
 
         def model(depths: view[i64], costs: view[f64], rule: DepthRule) -> void error[HorizonError] can[Memory.Allocate, Abort.Panic]:
             visits: i64[1] = [0]

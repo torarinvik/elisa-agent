@@ -58,8 +58,8 @@ extend KernelLibrary:
                     answered_together(state, &state.plans[plan.number], names, cases, CaseDemand{read: AnswerDemand.Everything, matters: AnswerDemand.Everything}, null, allowed, followed) can Global{Read,Write}
                 else:
                     [null for _ in 0..<cases.count]
-            for case, answer in answers.enumerate() |attempts: darray[Kernels::HostedAttempt] = []| -> attempts:
-                attempts.push(Kernels::HostedAttempt.Answered(answer) if answer is found else alone(state, plan, names, cases, case, allowed, granted))
+            [Kernels::HostedAttempt.Answered(answer) if answer is found else alone(state, plan, names, cases, case, allowed, granted)
+             for case, answer in answers.enumerate()]
 
         # What came of a plan in each case where some of it may stay unread, or null where a case has no answer.
         def case_answers(state: KernelState&, plan: Kernels::PlanNumber, names: view[sview], cases: CaseTable, wanted: CaseDemand, unread: ValueNumber, allowed: Allowance) -> darray[Kernels::HostedAnswer?] can[CaseHost, CaseFollowing, CaseDemands, MessageHost, Memory.Allocate, Abort.Panic, Global{Read,Write}]:

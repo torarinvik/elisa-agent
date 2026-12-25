@@ -103,12 +103,10 @@ module IndexedPages:
                         draft.blocks[index] <- IndexBlock{count: count, offset: location + record.count.u64(), checksum: block.checksum}
                         if shared:
                             buffer: u8[4000] = try DirectoryBlocks::verified(stream, block)
-                            for byte in buffer[0:40 * count] |record|:
-                                record.push(byte)
+                            record.extend(buffer[0:40 * count])
                         else:
                             first: usize = (block.offset - location).usize()
-                            for byte in draft.record[first:first + 40 * count] |record|:
-                                record.push(byte)
+                            record.extend(draft.record[first:first + 40 * count])
             draft
 
         def reusable(leaf: DirectoryLeaf&, final_leaf: bool, count: usize, next: usize) -> bool can[PageWrites, Abort.Panic]:

@@ -95,8 +95,7 @@ module ChoiceSteps:
                 added(step, offers, order[:])
 
         def added(step: mutable ChoiceStep&, offers: view[WaitingOffer], order: view[i64]) -> void can[Memory.Allocate, Abort.Panic]:
-            for place in order |step|:
-                step.offers.push(offers[place])
+            step.offers.extend([offers[place] for place in order])
 
         # The expert to ask first, and the costs ahead that this saves.
         def promotion(chooser: i64, offers: view[WaitingOffer]) -> (promotion: Promotion, saved: f64) error[ChoiceError] can[Promotions, Memory.Allocate, Memory.Release, Abort.Panic]:

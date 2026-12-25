@@ -51,8 +51,7 @@ def run(folder: view[u8], arguments: view[sview]) -> i32 can[Abort.Panic, Memory
     opened: OpenedFolder = try (WrittenPackages::opened(folder) can Global{Read,Write}) else return 1
     answers: bool = arguments[0] == "answer"
     roots: darray[usize] =
-        for reference in arguments[(3 if answers else 1):arguments.len] |roots: mutable darray[usize] = []| -> roots:
-            roots.push(get PackageStores::find(&opened.store, reference) else return 2)
+        [get PackageStores::find(&opened.store, reference) else return 2 for reference in arguments[(3 if answers else 1):arguments.len]]
     kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
     catch (InstalledPackages::install(&kernel, folder, &opened.store, roots[:], PackageTerms{}) can Global{Read,Write}):
         experts: (answered(&kernel, arguments[1], arguments[2]) can Global{Read,Write}) if answers else shown(&kernel, experts[:])

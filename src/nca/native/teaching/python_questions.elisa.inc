@@ -164,8 +164,7 @@ module PythonQuestions:
                 for at in 0..<PyList_Size(items).i64() |moves: darray[i64] = []| -> moves:
                     moves.extend((try read_move((try PythonCalls::listed(items, at)), symbols))[:])
             kinds: darray[i64] =
-                for at in 0..<PyTuple_Size(outputs) |kinds: darray[i64] = []| -> kinds:
-                    kinds.push(try kind_of((try PythonValues::item(outputs, at)), refused, delegate, helper))
+                [try kind_of((try PythonValues::item(outputs, at)), refused, delegate, helper) for at in 0..<PyTuple_Size(outputs)]
             catch PythonMachines::runner(moves[:], PyDict_Size(symbols).i64(), kinds[:]):
                 laid: laid
                 error _: raise NumberingError.Malformed

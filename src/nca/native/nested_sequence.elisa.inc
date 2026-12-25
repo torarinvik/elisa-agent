@@ -88,8 +88,9 @@ extend Native:
         def prepare_nested_map(contracts: GraphContracts, source: view[i64], target: view[i64], episode: GraphEpisode, witness: view[i64]) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             depth, graph = try compile_nested_leaf(contracts, source, target, episode, witness)
             raise EpisodeError.UnsupportedWitness if depth < 2
-            for word in graph |program: mutable darray[i64] = [depth]| -> program:
-                program.push(word)
+            program: mutable darray[i64] = [depth]
+            program.extend(graph)
+            program
 
         def prepare_nested_computed_map(contracts: GraphContracts, givens: darray[PortType], element: PortType, sequence: PortType, source_capacity: i64, episode: GraphEpisode, target: view[i64], witness: view[i64]) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             raise EpisodeError.InvalidContract if source_capacity <= 0
@@ -116,8 +117,9 @@ extend Native:
                     try prepare_nested_computed_map(contracts, givens, element, sequence, source_capacity, episode, target, body[0:body.count])
                 else:
                     try prepare_typed_computed_map(contracts, givens, element, sequence, source_capacity, episode, target, body[0:body.count])
-            for word in computed |program: mutable darray[i64] = [inner_capacity]| -> program:
-                program.push(word)
+            program: mutable darray[i64] = [inner_capacity]
+            program.extend(computed)
+            program
 
         def run_inner_computed_map(program: view[i64], paths: view[u8], columns: view[i64], confidence: f64, payload: view[u8], scratch: mutable view[u8], output: mutable view[u8]) -> SequenceOutcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             raise EpisodeError.InvalidContract if:

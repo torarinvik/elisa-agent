@@ -160,8 +160,7 @@ module PythonSubjects:
 
         # The numbers of the keys of a list of answers.
         def key_numbers(key: py::Object, answers: py::Object, numbers: py::Object) -> darray[i64] error[NumberingError] can[Memory.Allocate, Abort.Panic]:
-            for at in 0..<PyList_Size(answers).i64() |row: darray[i64] = []| -> row:
-                row.push(try key_number(key, (try PythonCalls::listed(answers, at)), numbers))
+            [try key_number(key, (try PythonCalls::listed(answers, at)), numbers) for at in 0..<PyList_Size(answers).i64()]
 
 # What a function raises ends the search.
 handler static AskedHypotheses(caller: py::Object) for AgreementCaller:

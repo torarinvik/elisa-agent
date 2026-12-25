@@ -91,8 +91,7 @@ module PythonWays:
                 way: i64 = try way_at(&experts, (try PythonCalls::listed(places, at)))
                 raise NumberingError.Malformed if way < 0
                 rest: view[i64] = Rows::row(&experts.cases.rests, way)
-                for place in 0..<rest.len / 2 |row|:
-                    row.push(Weighing::sure(&experts.cases, way, rest[2 * place], experts.beliefs[:]))
+                row.extend([Weighing::sure(&experts.cases, way, rest[2 * place], experts.beliefs[:]) for place in 0..<rest.len / 2])
 
         # The product of the beliefs in the parts of a way.
         def believed(way: py::Object, beliefs: py::Object, unseen: f64) -> f64 error[NumberingError]:

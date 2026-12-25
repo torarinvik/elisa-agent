@@ -309,8 +309,7 @@ module PythonProposing:
             defer block:
                 Py_DecRef(listed)
             raise NumberingError.Raised if PyList_Sort(listed) != 0
-            for at in 0..<PyList_Size(listed).i64() |found: darray[i64] = []| -> found:
-                found.push(try PythonValues::whole(try PythonCalls::listed(listed, at)))
+            [try PythonValues::whole(try PythonCalls::listed(listed, at)) for at in 0..<PyList_Size(listed).i64()]
 
         # Answers what the witness of a level asked, and tells whether it did.
         def answered(search: PythonSearch&, level: i64, number: i64) -> i64 error[NumberingError]:

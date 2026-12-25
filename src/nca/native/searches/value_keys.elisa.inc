@@ -83,8 +83,8 @@ module ValueKeys:
         # Adds the count of some bytes and the bytes, eight to a word.
         def spell_bytes(bytes: view[u8], words: mutable darray[i64]&) -> void can[Memory.Allocate, Abort.Panic]:
             words.push(bytes.len.i64())
-            for first in 0..<(bytes.len + 7) / 8 |words|:
-                words.push(((word << 8) | byte.u64() for byte in bytes[8 * first:min(8 * first + 8, bytes.len)] with word: u64 = 0).i64())
+            words.extend([((word << 8) | byte.u64() for byte in bytes[8 * first:min(8 * first + 8, bytes.len)] with word: u64 = 0).i64()
+                          for first in 0..<(bytes.len + 7) / 8])
 
         # Text as UTF-8, or where lone surrogates leave it without, in the encoding that passes them.
         def spell_text(value: py::Object, words: mutable darray[i64]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:

@@ -102,8 +102,8 @@ module ResultCaches:
             cache.kept.counts
 
         def checks(cache: ResultCache&) -> darray[ResultChecks] can[Memory.Allocate, Abort.Panic]:
-            for place, known in cache.kept.checks.enumerate() |found: darray[ResultChecks] = []| -> found:
-                found.push(ResultChecks{identity: Places::name(&cache.kept.experts, place.i64()).clone(), checked: known.checked, mismatches: known.mismatches, refuted: known.refuted})
+            [ResultChecks{identity: Places::name(&cache.kept.experts, place.i64()).clone(), checked: known.checked, mismatches: known.mismatches, refuted: known.refuted}
+             for place, known in cache.kept.checks.enumerate()]
 
         # The results and what is known of the experts, as bytes.
         def saved(cache: ResultCache&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:

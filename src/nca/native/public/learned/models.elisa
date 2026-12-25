@@ -317,8 +317,8 @@ module ModelFitting:
         # Works that give a code, with the commonest answer to each.
         def headed(works: darray[LearnedWork], drawn: DrawnCases&, count: i64, answers: view[ValueKey]) -> darray[LearnedWork] error[LearningError] can[Memory.Allocate, Abort.Panic]:
             codes: darray[ValueKey] =
-                for value in get after(works[:], drawn, count) else raise LearningError.Unfitted |codes: darray[ValueKey] = []| -> codes:
-                    codes.push(WorkChains::code_key(value.code if value is ChainValue.Code(_) else raise LearningError.Unfitted))
+                [WorkChains::code_key(value.code if value is ChainValue.Code(_) else raise LearningError.Unfitted)
+                 for value in get after(works[:], drawn, count) else raise LearningError.Unfitted]
             followed(works, [try LearnedFitting::table(codes[:], answers)])
 
         # Works that give one number, with the line from it that comes nearest to the answers.

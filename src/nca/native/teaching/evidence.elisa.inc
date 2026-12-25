@@ -54,8 +54,9 @@ module Evidence:
 
         # The bad choices of both.
         def refused(rows: NumberRows&, left: i64, right: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            for choice in bad(rows, right) |all: darray[i64] = bad(rows, left).clone()| -> all:
-                all.push(choice) if not listed(bad(rows, left), choice)
+            all: mutable darray[i64] = bad(rows, left).clone()
+            all.extend([choice for choice in bad(rows, right) if not listed(bad(rows, left), choice)])
+            all
 
         # Whether the choice is to be preferred to the one before: seen good more often, or as often and an action where that
         # is a helper, or a helper with a lower number.

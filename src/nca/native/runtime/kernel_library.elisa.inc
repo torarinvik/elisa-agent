@@ -106,8 +106,9 @@ module KernelLibrary:
             Kernels::PlanNumber{number: scope.plans[place]} if place >= 0 else null
 
         def waiting_key(found: i64, waiting: view[i64]) -> darray[i64] can[Memory.Allocate]:
-            for member in waiting |key: darray[i64] = [1, found]| -> key:
-                key.push(member)
+            key: mutable darray[i64] = [1, found]
+            key.extend(waiting)
+            key
 
         # Keeps a plan of a scope's planner, once, ready to run, with the plans that answer what its experts ask.
         def kept(state: mutable KernelState&, scope: i64, found: i64, waiting: view[i64]) -> Kernels::PlanNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:

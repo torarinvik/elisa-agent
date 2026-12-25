@@ -132,8 +132,7 @@ module Climbs:
 
         # What every item is charged by itself, without asking for the one that is known to be `missing`.
         def charges_of(items: usize, missing: i64) -> darray[f64] error[ClimbError] can[ClimbHost, Memory.Allocate, Abort.Panic]:
-            for item in 0..<items.i64() |charges: darray[f64] = []| -> charges:
-                charges.push(-1.0 if item == missing else try ClimbHost.charge(item))
+            [-1.0 if item == missing else try ClimbHost.charge(item) for item in 0..<items.i64()]
 
         # Answers what the climb asks for other than a reading.
         def answered(climb: Climb, step: ClimbStep, target: f64, kept: mutable KeptAnswers&) -> ClimbStep error[ClimbError] can[ClimbHost, Memory.Allocate, Abort.Panic]:
@@ -148,8 +147,7 @@ module Climbs:
             try ClimbHost.floor(settled[:])
 
         def scores(climb: Climb) -> darray[f64] error[ClimbError] can[ClimbHost, Memory.Allocate, Abort.Panic]:
-            for candidate in (try Climbing::candidates(climb)) |scores: darray[f64] = []| -> scores:
-                scores.push(try ClimbHost.score(candidate))
+            [try ClimbHost.score(candidate) for candidate in (try Climbing::candidates(climb))]
 
         # Reads every item up to its first rung.
         def begun(climb: Climb, plan: ClimbPlan, targets: view[f64], stopping: bool) -> ClimbStep error[ClimbError] can[ClimbHost, Memory.Allocate, Abort.Panic]:

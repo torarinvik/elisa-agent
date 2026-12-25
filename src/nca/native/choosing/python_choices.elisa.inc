@@ -66,8 +66,8 @@ module PythonChoices:
             chances: py::Object = try PythonValues::item(said, 1)
             costs: py::Object = try PythonValues::item(said, 2)
             raise NumberingError.Malformed if PyTuple_Size(chances) != PyTuple_Size(names) or PyTuple_Size(costs) != PyTuple_Size(names)
-            for at in 0..<PyTuple_Size(names) |offers: darray[WaitingOffer] = []| -> offers:
-                offers.push(WaitingOffer{name: try name_number(caller, (try PythonValues::item(names, at))), chance: try number(try PythonValues::item(chances, at)), cost: try number(try PythonValues::item(costs, at))})
+            [WaitingOffer{name: try name_number(caller, (try PythonValues::item(names, at))), chance: try number(try PythonValues::item(chances, at)), cost: try number(try PythonValues::item(costs, at))}
+             for at in 0..<PyTuple_Size(names)]
 
         # The name and the worth of each expert that may be asked first, as two lists.
         def described(caller: py::Object, offers: view[WaitingOffer], worths: view[f64], names: py::Object, amounts: py::Object) -> void error[NumberingError] can[Abort.Panic]:

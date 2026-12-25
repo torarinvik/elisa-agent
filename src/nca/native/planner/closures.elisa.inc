@@ -226,8 +226,9 @@ module Closures:
         # `excluded` rules past the limit make no difference, so they do not count.
         def selected(tables: mutable SearchTables&, limit: i64, apart: i64, excluded: view[i64]) -> RuleSelection can[Memory.Allocate, Abort.Panic]:
             words: darray[i64] =
-                for rule in ascending(excluded) |words: darray[i64] = [limit, apart]| -> words:
-                    words.push(rule) if rule < limit
+                words: mutable darray[i64] = [limit, apart]
+                words.extend([rule for rule in ascending(excluded) if rule < limit])
+                words
             RuleSelection{number: WordTables::intern(&tables.selections.keys, words[:]), limit: limit, apart: apart, excluded: excluded}
 
         def ascending(values: view[i64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:

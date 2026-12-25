@@ -253,8 +253,7 @@ module PythonCharges:
             cost: f64 = get (try StepRisks::total(table, costs, length)) else raise EvidenceError.Setting
             asked: darray[AskedTimes] =
                 times: darray[AskedTimes?] = try StepRisks::times_by_length(table)
-                for column in 0..<slots |asked: mutable darray[AskedTimes] = []| -> asked:
-                    asked.push(get times[column] else return PackageCharge{cost: cost, counted: false, fixed: [], per_element: []})
+                [get times[column] else return PackageCharge{cost: cost, counted: false, fixed: [], per_element: []} for column in 0..<slots]
             PackageCharge{cost: cost, counted: true, fixed: [each.fixed for each in asked], per_element: [each.per_element for each in asked]}
 
         def asked_once(part: PlanPart) -> PlanPart can[Memory.Allocate]:

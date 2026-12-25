@@ -86,12 +86,16 @@ module TypeTexts:
         def renamed(text: view[u8], scope: usize) -> darray[u8] error[TypeTextError] can[Memory.Allocate, Abort.Panic]:
             raise TypeTextError.Malformed if not Manifests::canonical_type(text.sview())
             suffix: darray[u8] = scope_suffix(scope)
-            for byte in text |renamed: darray[u8] = [], variable: bool = false| -> (renamed.extend(suffix[:]) if variable else renamed):
-                if variable and not TypeBytes::continues_name(byte):
-                    renamed <- renamed.extend(suffix[:])
-                    variable <- false
-                variable <- variable or byte == TypeBytes::Question
-                renamed.push(byte)
+            spelled: (text: darray[u8], ends_in_variable: bool) =
+                for byte in text |renamed: darray[u8] = [], variable: bool = false| -> renamed, variable:
+                    if variable and not TypeBytes::continues_name(byte):
+                        renamed.extend(suffix[:])
+                        variable <- false
+                    variable <- variable or byte == TypeBytes::Question
+                    renamed.push(byte)
+            whole: mutable darray[u8] = spelled.text
+            whole.extend(suffix[:]) if spelled.ends_in_variable
+            whole
 
         # The name of a type's constructor and then its arguments, or a variable alone with its question mark.
         def parts[@held](text: view[u8] @held) -> darray[view[u8]] @held error[TypeTextError] can[Memory.Allocate, Abort.Panic]:
@@ -106,8 +110,12 @@ module TypeTexts:
         # The constructor's type with these arguments, or the constructor alone where there are none.
         def applied(constructor: view[u8], arguments: view[sview]) -> darray[u8] error[TypeTextError] can[Memory.Allocate, Abort.Panic]:
             text: darray[u8] =
-                alone: darray[u8] = constructor.clone()
-                alone if arguments.len == 0 else alone.push(TypeBytes::Open).extend((try joined(arguments, TypeBytes::Comma))[:]).push(TypeBytes::Close)
+                written: mutable darray[u8] = constructor.clone()
+                if arguments.len > 0:
+                    written.push(TypeBytes::Open)
+                    written.extend((try joined(arguments, TypeBytes::Comma))[:])
+                    written.push(TypeBytes::Close)
+                written
             raise TypeTextError.Malformed if not Manifests::canonical_type(text[:].sview())
             text
 
@@ -154,8 +162,9 @@ module TypeTexts:
                 while left > 0 or digits.count == 0 |digits: darray[u8] = [], left: usize = scope| -> digits:
                     digits.push((48 + left % 10).u8())
                     left <- left / 10
-            for place in 0..<digits.count |suffix: darray[u8] = [58]| -> suffix:
-                suffix.push(digits[digits.count - 1 - place])
+            suffix: mutable darray[u8] = [58]
+            suffix.extend([digits[digits.count - 1 - place] for place in 0..<digits.count])
+            suffix
 
         # The type that is the whole of a text.
         def whole(table: mutable TypeTable&, text: view[u8], names: view[i64]) -> i64 error[TypeTextError] can[Memory.Allocate, Abort.Panic]:

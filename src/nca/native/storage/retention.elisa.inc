@@ -39,5 +39,4 @@ extend IndexedPages:
                         released <- released + directory.entries[start + index].length + (item.length - 1)
                     elif change and pinned != ((scratch[0] & 1) != 0):
                         replacement.push(scratch[0] ^ 1)
-                        for byte in scratch[1:item.length.usize()] |replacement|:
-                            replacement.push(byte)
+                        replacement.extend(scratch[1:item.length.usize()])

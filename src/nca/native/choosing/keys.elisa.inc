@@ -20,7 +20,7 @@ module KeyBooks:
         def finite(values: view[f64]) -> bool:
             not (any value in values where value - value != 0.0)
 
-        def key(book: KeyBook&, place: usize) -> view[f64] can[Abort.Panic]:
+        def key[@r](book: KeyBook& @r, place: usize) -> view[f64] @r can[Abort.Panic]:
             book.values[place * book.width:(place + 1) * book.width]
 
         # The place of each expert with keys among these, or -1.
@@ -55,8 +55,7 @@ module KeyBooks:
             book.width <- values.len
             book.norms.push(Similarity::norm_hint(values))
             book.owners.push(owner)
-            for value in values |book|:
-                book.values.push(value)
+            book.values.extend(values)
 
         # A chance for each of so many experts by the order they come in: a half, a sixth, a twelfth and so on.
         def by_order(count: usize) -> darray[f64] can[Memory.Allocate]:

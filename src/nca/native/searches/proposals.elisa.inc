@@ -108,8 +108,7 @@ module Proposals:
                     start: usize = state.trail.count
                     state.trail.push(expert.i64())
                     state.trail.extend(values)
-                    for input, digit in digits.enumerate() |state|:
-                        state.trail.push(-1 - Rows::at(&places, input.i64(), digit))
+                    state.trail.extend([-1 - Rows::at(&places, input.i64(), digit) for input, digit in digits.enumerate()])
                     return Outcome.Found if (try answering(experts, tables, state, goal, start)) == Outcome.Found
                 more <- SearchContracts::advanced(digits[:], limits[:])
 

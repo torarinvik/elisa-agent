@@ -75,8 +75,7 @@ module ObjectStores:
         # What installing the objects of some references takes, which stand one after another.
         def scopes(store: ObjectStore&, references: view[u8]) -> StoredScopes error[PackageError] can[Abort.Panic, Memory.Allocate]:
             roots: darray[usize] =
-                for place in 0..<references.len / ReferenceBytes |roots: mutable darray[usize] = []| -> roots:
-                    roots.push(try number_of(store, references[place * ReferenceBytes:(place + 1) * ReferenceBytes]))
+                [try number_of(store, references[place * ReferenceBytes:(place + 1) * ReferenceBytes]) for place in 0..<references.len / ReferenceBytes]
             found: InstallScopes = try PackageScopes::of(&store.kept, roots[:]) else raise PackageError.Kind
             uses, use_ends = parts_used(store, &found)
             offered, offered_ends = rows_of([object.offered for object in found.objects][:])
@@ -98,8 +97,7 @@ module ObjectStores:
         def folder_written(store: ObjectStore&, folder: view[u8], texts: view[u8], ends: view[i64], files: view[u8]) -> void error[PackageError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
             raise PackageError.Listing if ends.len % PackageListings::Columns != 0 or (any end in ends where end < 0 or end > texts.len.i64())
             packages: darray[FolderPackage] =
-                for place in 0..<ends.len / PackageListings::Columns |packages: mutable darray[FolderPackage] = []| -> packages:
-                    packages.push(try package_of(store, texts, ends, place * PackageListings::Columns))
+                [try package_of(store, texts, ends, place * PackageListings::Columns) for place in 0..<ends.len / PackageListings::Columns]
             catch WrittenPackages::written(folder, &store.kept, packages[:], HomeFiles::separated(files)[:]):
                 _: pass
                 error reason: raise folder_refusal(reason)
@@ -114,8 +112,7 @@ module ObjectStores:
 
         def rows_of(rows: view[darray[usize]]) -> (numbers: darray[i64], ends: darray[i64]) can[Memory.Allocate]:
             for row in rows |numbers: mutable darray[i64] = [], ends: mutable darray[i64] = []| -> (numbers, ends):
-                for number in row |numbers|:
-                    numbers.push(number.i64())
+                numbers.extend([number.i64() for number in row])
                 ends.push(numbers.count.i64())
 
         # The place of every object of the store among those that are reached, or null.
@@ -138,8 +135,7 @@ module ObjectStores:
         def parts_used(store: ObjectStore&, scopes: InstallScopes&) -> (numbers: darray[i64], ends: darray[i64]) can[Abort.Panic, Memory.Allocate]:
             rows: darray[darray[usize]] =
                 places: darray[usize?] = places_of(store, scopes)
-                for part in scopes.parts |rows: mutable darray[darray[usize]] = []| -> rows:
-                    rows.push(parts_of(store, scopes, places[:], part))
+                [parts_of(store, scopes, places[:], part) for part in scopes.parts]
             rows_of(rows[:])
 
         def parts_of(store: ObjectStore&, scopes: InstallScopes&, places: view[usize?], part: ScopePart) -> darray[usize] can[Abort.Panic, Memory.Allocate]:

@@ -216,5 +216,4 @@ module LearnedRegions:
                 numbers: darray[i64] = LearnedCases::numbered(given) if signals is given else []
                 most: RoutingLimits = RoutingLimits{measurements: (measured.len / cases).i64(), routers: LearnedCases::limit(terms.routers), screening: terms.screening, intervals: LearnedCases::limit(terms.intervals), way: FittingWay{ranking: CutRanking.Lowest, placing: LearnedCases::placed(terms.placing)}, regions: limits_of(limits)}
                 try routed(Signalled{incumbent: incumbent, signals: numbers[:], measured: measured, cases: cases.i64()}, &regions, &most)
-            for place in 0..<made.ends.count |found: darray[LearnedRouter] = []| -> found:
-                found.push(try router_of(&made, place, regions.experts[:]))
+            [try router_of(&made, place, regions.experts[:]) for place in 0..<made.ends.count]

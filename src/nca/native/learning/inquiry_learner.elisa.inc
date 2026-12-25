@@ -33,8 +33,7 @@ module Inquiries:
             state.actions.frames.extend([state.actions.names.count.i64(), 0])
             state.actions.names.push(action)
             state.actions.pivots.push(-1)
-            for _ in 0..<InquiryParts::turn_count(state) |state|:
-                state.actions.same.push(0)
+            state.actions.same.extend([0 for _ in 0..<InquiryParts::turn_count(state)])
 
         def rows_from(state: InquiryState&, first: usize) -> RelevanceRows can[Abort.Panic]:
             codes: view[i64] = InquiryParts::codes(state)

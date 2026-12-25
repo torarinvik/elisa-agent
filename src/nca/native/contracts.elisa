@@ -14,8 +14,7 @@ def bound_to(names: view[sview], bound: view[sview]) -> darray[BoundVariable] er
 # The types with the variables called `names` replaced by the types `bound`.
 def instances(types: view[sview], names: view[sview], bound: view[sview]) -> darray[darray[u8]] error[TypeTextError] can[Memory.Allocate, Abort.Panic]:
     binding: darray[BoundVariable] = try bound_to(names, bound)
-    for text in types |spelled: darray[darray[u8]] = []| -> spelled:
-        spelled.push(try TypeTexts::instance(text[:], binding[:]))
+    [try TypeTexts::instance(text[:], binding[:]) for text in types]
 
 # If the types `fit` each other, the names of the variables, each followed by what it stands for.
 struct FittingTypes:
@@ -36,8 +35,7 @@ def unified(left: sview, right: sview, names: view[sview], bound: view[sview]) -
 
 def renamed(types: view[sview], scope: i64) -> darray[darray[u8]] error[TypeTextError] can[Memory.Allocate, Abort.Panic]:
     raise TypeTextError.Malformed if scope < 0
-    for text in types |spelled: darray[darray[u8]] = []| -> spelled:
-        spelled.push(try TypeTexts::renamed(text[:], scope.usize()))
+    [try TypeTexts::renamed(text[:], scope.usize()) for text in types]
 
 def parts(text: sview) -> darray[darray[u8]] error[TypeTextError] can[Memory.Allocate, Abort.Panic]:
     [part.clone() for part in try TypeTexts::parts(text[:])]

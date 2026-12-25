@@ -10,8 +10,9 @@ const enum PolicyHeld of i64:
 
 # The experts of offers with the one in use: how many there are, and which one each goes on from.
 def experts_listed(made: RegionOffers&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-    for expert in made.experts |numbers: darray[i64] = [made.experts.count.i64()]| -> numbers:
-        numbers.push(expert.seed)
+    numbers: mutable darray[i64] = [made.experts.count.i64()]
+    numbers.extend([expert.seed for expert in made.experts])
+    numbers
 
 # Adds how many offers there are from one to another, and each as its length and its pairs of a region and an expert.
 def add_offers(numbers: mutable darray[i64]&, made: RegionOffers&, first: i64, last: i64) -> void can[Memory.Allocate, Abort.Panic]:

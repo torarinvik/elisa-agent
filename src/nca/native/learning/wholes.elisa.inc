@@ -45,8 +45,7 @@ module Wholes:
         # What speaks against each whole.
         def against(wholes: LaidWholes&) -> darray[AgainstWhole] error[PartError] can[PartLearners, Memory.Allocate, Abort.Panic]:
             raise PartError.Malformed if not well_laid(wholes)
-            for whole in 0..<wholes.ends.len |found: darray[AgainstWhole] = []| -> found:
-                found.push(try weighed(first(wholes, whole), stop(wholes, whole)))
+            [try weighed(first(wholes, whole), stop(wholes, whole)) for whole in 0..<wholes.ends.len]
 
         # What speaks against the whole whose parts lie from a place to before another.
         def weighed(start: usize, end: usize) -> AgainstWhole error[PartError] can[PartLearners, Abort.Panic]:

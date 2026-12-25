@@ -100,8 +100,7 @@ module LearnedFitting:
             classes: darray[i64] = LearnedCases::numbered(labels)
             count: usize = try cut(measured, classes[:], LearnedCases::placed(placing), boundaries[:], rows[:])
             entries: darray[Keyed[ValueKey]] =
-                for interval in 0..<count |entries: darray[Keyed[ValueKey]] = []| -> entries:
-                    entries.push(Keyed[ValueKey]{key: (try LearnedCases::code_key(interval)), target: labels[rows[interval]]})
+                [Keyed[ValueKey]{key: (try LearnedCases::code_key(interval)), target: labels[rows[interval]]} for interval in 0..<count]
             LearnedCode{code: LearnedWork.Cuts(boundaries[0:count - 1].clone()), head: LearnedWork.Table(entries, labels[rows[0]])}
 
         # Grows a tree that asks one feature after another, as far as it tells labels apart.

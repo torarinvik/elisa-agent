@@ -214,8 +214,7 @@ module TestChoices:
                 chance: f64 = ExactSum::of(joint[:])
                 if chance != 0.0:
                     rows.push(chance)
-                    for part in joint |rows|:
-                        rows.push(part / chance)
+                    rows.extend([part / chance for part in joint])
 
         # What a test is worth over OPPORTUNITIES later choices, whose best is worth BEFORE now and AFTER once an outcome of
         # these CHANCES is seen.

@@ -46,9 +46,8 @@ module Prospecting:
                     return held if held >= 0
                 NumberMaps::put(&prospects.places, key, place)
             prospects.work.marks.push(-1)
-            for _ in 0..<prospects.goals |prospects|:
-                prospects.worths.push(0.0)
-                prospects.best.push(-1)
+            prospects.worths.extend([0.0 for _ in 0..<prospects.goals])
+            prospects.best.extend([-1 for _ in 0..<prospects.goals])
             place
 
         # Lists a state with so many steps to go, unless this question did or its worth is known.

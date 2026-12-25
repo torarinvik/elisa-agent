@@ -236,8 +236,7 @@ module Catalogs:
                         Step.Own(operation, own_first, own_count): try checked_operation(state, step.i64(), operation)
                         Step.Branch(operation, own_first, own_count, ways, many): try checked_operation(state, step.i64(), operation)
                         Step.Give(operand): pass
-                    for operand in operands[first:first + count] |places|:
-                        places.push(try placed(ways, steps, arity, step.i64(), operand))
+                    places.extend([try placed(ways, steps, arity, step.i64(), operand) for operand in operands[first:first + count]])
 
         def called_by(steps: view[Step]) -> darray[ExpertNumber] can[Memory.Allocate]:
             for step in steps |called: darray[ExpertNumber] = []| -> called:

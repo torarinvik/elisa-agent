@@ -51,8 +51,7 @@ module PythonOffers:
 
     public:
         def read(offers: py::Object, names: py::Object) -> darray[ActionOffer] error[NumberingError] can[Memory.Allocate]:
-            for at in 0..<PyList_Size(offers).i64() |read: darray[ActionOffer] = []| -> read:
-                read.push(try offer_of((try PythonCalls::listed(offers, at)), names))
+            [try offer_of((try PythonCalls::listed(offers, at)), names) for at in 0..<PyList_Size(offers).i64()]
 
         # What a signal says of an action by its name.
         def doubt(signals: py::Object, name: py::Object, signal: i64) -> f64 error[NumberingError]:
@@ -72,8 +71,8 @@ module PythonOffers:
 
         def numbers(caller: py::Object) -> darray[i64] error[NumberingError] can[Memory.Allocate]:
             known: py::Object = try held(caller, PractisingHeld.Numbers)
-            for at in 0..<PyList_Size(try held(caller, PractisingHeld.Items)).i64() |numbers: darray[i64] = []| -> numbers:
-                numbers.push(try PythonValues::value_number((try item(caller, at)), known, PyDict_Size(known).i64()))
+            [try PythonValues::value_number((try item(caller, at)), known, PyDict_Size(known).i64())
+             for at in 0..<PyList_Size(try held(caller, PractisingHeld.Items)).i64()]
 
         # The speed of a thing without its sign, or -1 for None.
         def speed(caller: py::Object, place: i64) -> f64 error[NumberingError]:

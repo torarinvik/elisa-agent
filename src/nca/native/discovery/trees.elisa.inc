@@ -122,8 +122,7 @@ module FeatureTrees:
                 size: i64 = tree.pile.ends[group]
                 tree.pile.ends[group] <- next
                 next <- next + size
-            for _ in start..<end |tree|:
-                tree.pile.cases.push(0)
+            tree.pile.cases.extend([0 for _ in start..<end])
             for at in start..<end |tree|:
                 group: i64 = tree.pile.groups[cell(tree, feature, tree.pile.cases[at])]
                 tree.pile.cases[tree.pile.ends[group]] <- tree.pile.cases[at]
@@ -225,8 +224,7 @@ module FeatureTrees:
         def add_offer(tree: mutable FeatureTree&, offer: i64, but: i64, first: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
             for at in (Rows::start(&tree.offers, offer) if offer >= 0 else 0)..<(tree.offers.ends[offer] if offer >= 0 else 0) |tree|:
                 tree.offers.values.push(tree.offers.values[at]) if tree.offers.values[at] != but
-            for feature in first..<Columns::count(&tree.columns) |tree|:
-                tree.offers.values.push(feature)
+            tree.offers.values.extend([feature for feature in first..<Columns::count(&tree.columns)])
             tree.offers.ends.push(tree.offers.values.count.i64())
             tree.offers.ends.count.i64() - 1
 

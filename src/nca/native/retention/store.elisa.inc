@@ -219,8 +219,7 @@ module ReplayStores:
         def routed(store: mutable ReplayStore&, version: i64, judge: i64) -> i64 error[StoreError] can[Memory.Allocate, Abort.Panic]:
             raise StoreError.Unknown if not StoreParts::is_version(store, version) or (judge != -1 and not StoreParts::is_version(store, judge))
             store.routes.places.extend([version, judge])
-            for _ in 0..<4 |store|:
-                store.routes.tallies.push(0)
+            store.routes.tallies.extend([0 for _ in 0..<4])
             store.routes.places.count.i64() / 2 - 1
 
         def retained(store: mutable ReplayStore&, route: i64, input: view[u8], label: view[u8], right: bool) -> i64 error[StoreError] can[Memory.Allocate, Abort.Panic]:
@@ -254,8 +253,7 @@ module ReplayStores:
             raise StoreError.Shape if versions.len != routes.len
             raise StoreError.Unknown if (any route in routes where not StoreParts::is_route(store, route)) or (any version in versions where not StoreParts::is_version(store, version))
             store.work.row.clear()
-            for _ in 0..<store.routes.places.count / 2 |store|:
-                store.work.row.push(-1)
+            store.work.row.extend([-1 for _ in 0..<store.routes.places.count / 2])
             for place, route in routes.enumerate() |store|:
                 store.work.row[route] <- versions[place]
 
@@ -299,8 +297,7 @@ module ReplayStores:
         def joined(bytes: mutable darray[u8]&, ends: mutable darray[i64]&, more: view[u8], more_ends: view[i64]) -> void can[Memory.Allocate, Abort.Panic]:
             shift: i64 = bytes.count.i64() + more.len.i64() - more_ends[more_ends.len - 1]
             bytes.extend(more)
-            for stop in more_ends |ends|:
-                ends.push(stop + shift)
+            ends.extend([stop + shift for stop in more_ends])
 
 # How a consolidation ended: the candidate, or -1 where there was none; whether it was taken into use; the cases it
 # was replayed on and the calls that took; and the version no route names any more, or -1.

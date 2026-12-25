@@ -32,11 +32,10 @@ module Declarations:
         # Adds a text among others in ascending order, unless it is there.
         def entered(texts: darray[darray[u8]], text: darray[u8]) -> darray[darray[u8]] can[Abort.Panic, Memory.Allocate]:
             return texts if any known in texts where known[:].sview() == text[:].sview()
-            smaller: mutable darray[darray[u8]] = [known.clone() for known in texts if CanonicalJson::before(known[:], text[:])]
-            greater: darray[darray[u8]] = [known.clone() for known in texts if CanonicalJson::before(text[:], known[:])]
-            smaller.push(text.clone())
-            for each in greater |all_texts: darray[darray[u8]] = smaller| -> all_texts:
-                all_texts.push(each.clone())
+            ordered: mutable darray[darray[u8]] = [known.clone() for known in texts if CanonicalJson::before(known[:], text[:])]
+            ordered.push(text.clone())
+            ordered.extend([known.clone() for known in texts if CanonicalJson::before(text[:], known[:])])
+            ordered
 
         # What any of the parts may do, or nothing where one does not say.
         def effects(manifests: view[CanonicalValue]) -> CanonicalValue error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:

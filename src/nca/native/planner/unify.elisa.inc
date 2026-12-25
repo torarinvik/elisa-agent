@@ -107,8 +107,7 @@ module Unification:
 
         # The first of `count` new free slots.
         def fresh(bindings: mutable BindingTable&, count: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
-            for _ in 0..<count |bindings|:
-                bindings.slots.push(Pattern{term: -1, base: 0})
+            bindings.slots.extend([Pattern{term: -1, base: 0} for _ in 0..<count])
             bindings.slots.count.i64() - count
 
         def argument(types: TypeTable&, pattern: Pattern, place: i64) -> Pattern can[Abort.Panic]:

@@ -216,8 +216,7 @@ module NodePricing:
                     kept: darray[PricedPlan] =
                         for way in first..<stop |search, plans: darray[PricedPlan] = []| -> plans:
                             plans <- try with_choices(rules, search, graph, way, pricing, charges, frontiers, plans)
-                    for plan in kept |frontiers|:
-                        frontiers.plans.push(plan)
+                    frontiers.plans.extend(kept)
                 frontiers.ends[node] <- frontiers.plans.count.i64()
 
 extend Planner:

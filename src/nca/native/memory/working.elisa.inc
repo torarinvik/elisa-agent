@@ -113,7 +113,7 @@ module WorkingStates:
             limit: i64 = state.shapes[channel].limit
             age >= 0 and (limit == 0 or age < limit)
 
-        def name_of(state: WorkingState&, channel: i64) -> view[u8] can[Abort.Panic]:
+        def name_of[@r](state: WorkingState& @r, channel: i64) -> view[u8] @r can[Abort.Panic]:
             row: KeyRow = state.names.rows[channel]
             state.names.pool.bytes[row.first:row.first + row.count]
 

@@ -30,8 +30,7 @@ module CaseDraws:
         # Draws so many cases, or as many as there are, and says how many.
         def draw(drawn: mutable DrawnCases&, count: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
             came: i64 = min(count, (drawn.ends.len / drawn.arity).i64() - drawn.next)
-            for case in drawn.next..<drawn.next + came |drawn|:
-                drawn.places.push(case)
+            drawn.places.extend([case for case in drawn.next..<drawn.next + came])
             drawn.next <- drawn.next + came
             came
 

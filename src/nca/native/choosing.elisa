@@ -71,8 +71,9 @@ def open_allowance(rate: f64, cap: f64, floor: f64, pace: f64, start: f64, trust
 
 # What is left, what was given up in all, and how far each signal is trusted.
 def allowance_state(kept: KeptAllowance&) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
-    for trust in kept.state.trust |state: darray[f64] = [kept.state.allowance, kept.state.given_up]| -> state:
-        state.push(trust)
+    state: mutable darray[f64] = [kept.state.allowance, kept.state.given_up]
+    state.extend(kept.state.trust)
+    state
 
 def offer_worth(usefulness: f64, knowledge: f64, cost: f64, risk: f64, harm: f64, opportunities: f64) -> f64:
     get ActionOffers::by_rule(WeighingRule{opportunities: opportunities}, ActionOffer{usefulness: usefulness, knowledge: knowledge, cost: cost, risk: risk, harm: harm}) else 0.0

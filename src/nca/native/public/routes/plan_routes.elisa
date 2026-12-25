@@ -41,8 +41,7 @@ module PlanRoutes:
             region memory(4096)
             held: PlanRouteTables = try kept(kernel, routes)
             cases: darray[darray[KeptCase]] =
-                for place, route in routes.enumerate() |cases: darray[darray[KeptCase]] = []| -> cases:
-                    cases.push(try attested(store, trusted, route.name, place.i64()))
+                [try attested(store, trusted, route.name, place.i64()) for place, route in routes.enumerate()]
             PlanRouteTable{memory: move memory, held: held, cases: cases}
 
         # The route with a name, or null.
@@ -126,8 +125,7 @@ module PlanRoutes:
 
         def judged_on(table: mutable PlanRouteTables&, change: PreparedChange&, cases: view[darray[KeptCase]], limits: ReplayLimits) -> JudgedChange error[PlanRouteError] can[RouteTrials, ExpertContents, Memory.Allocate, Abort.Panic]:
             once: darray[darray[bool]] =
-                for attested in cases |once: darray[darray[bool]] = []| -> once:
-                    once.push(rightness(attested[:]))
+                [rightness(attested[:]) for attested in cases]
             can AttestedTrials with NamedTrials(cases):
                 return try RouteTables::changed(table, change, once[:], limits)
 

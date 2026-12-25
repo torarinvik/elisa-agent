@@ -231,8 +231,7 @@ module LearnedPrograms:
 
         handler static RouteKept(route: mutable darray[i64]&) for Native::WitnessOutput:
             def write(start: usize, found: view[i64]) -> void:
-                for entry in found |route|:
-                    route.push(entry)
+                route.extend(found)
 
         handler static ProgramTrials(kernel: mutable Kernel&, trial: mutable ProgramTrial&) for Acquiring:
             def draw(count: i64) -> i64 error[CertificationError]:

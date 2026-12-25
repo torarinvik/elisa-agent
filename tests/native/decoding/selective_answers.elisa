@@ -50,8 +50,7 @@ handler static World() for SelectionHost:
     # The second reader matters for element 2 alone, and only whether the class is the last one.
     def decision(reader: i64, demand: i64, classes: mutable darray[i64]&, sizes: mutable darray[i64]&) -> bool error[SelectionError]:
         return reader == 0 if reader == 0 or demand != 2
-        for class in 0..<3 |classes|:
-            classes.push(class)
+        classes.extend([class for class in 0..<3])
         sizes.extend([2, 1])
         true
 

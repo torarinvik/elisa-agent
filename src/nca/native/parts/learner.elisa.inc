@@ -83,8 +83,7 @@ module PartLearning:
         # Lays the cases held at each place side by side.
         def group(learner: mutable PartLearner&) -> void can[Memory.Allocate, Abort.Panic]:
             Rows::clear(&learner.held)
-            for _ in learner.order |learner|:
-                learner.held.ends.push(0)
+            learner.held.ends.extend([0 for _ in learner.order])
             for place in learner.given.places |learner|:
                 learner.held.ends[place] <- learner.held.ends[place] + 1
             for place in learner.sent.places |learner|:
@@ -279,8 +278,7 @@ module PartLearning:
             try find_wrong(learner, place, part, most)
             _ = |learner|
                 if part.peer >= 0:
-                    while learner.records.count.i64() < 2 * part.peer + 2 |learner|:
-                        learner.records.push(0)
+                    learner.records.extend([0 for _ in learner.records.count.i64()..<(2 * part.peer + 2)])
                     entry: i64 = 2 * part.peer + (1 if learner.wrong.count > 0 else 0)
                     learner.records[entry] <- learner.records[entry] + 1
             return false if learner.wrong.count > 0 or not is_better(learner, place, part)

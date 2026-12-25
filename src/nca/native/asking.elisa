@@ -162,8 +162,7 @@ def set_weights(book: mutable TrustBook&, caller: py::Object, sources: py::Objec
     given: darray[f64] =
         numbers: darray[i64] = try PythonAskers::sources(caller, sources)
         for at, source in numbers.enumerate() |given: darray[f64] = []| -> given:
-            while given.count.i64() <= source |given|:
-                given.push(0.0 / 0.0)
+            given.extend([0.0 / 0.0 for _ in given.count.i64()..<(source + 1)])
             given[source] <- weights[at]
     TrustBooks::give(book, given[:])
 

@@ -156,8 +156,7 @@ module KernelPlans:
                     for plan in within |table, starts: darray[i64] = []| -> starts:
                         starts.push(table.nodes.count.i64() / 6)
                         appended(&table, &plans[plan].table, plans[plan].own)
-                for expert in table.experts |table|:
-                    table.inside.push(end_of(plan_of(experts[expert.number].kind), plans, within[:], starts[:]))
+                table.inside.extend([end_of(plan_of(experts[expert.number].kind), plans, within[:], starts[:]) for expert in table.experts])
                 for place in 0..<within.count + 1 |table, first: usize = 0|:
                     first <- |table|
                         size, answered = (own.experts, answers[:]) if place == 0 else (plans[within[place - 1]].own.experts, plans[within[place - 1]].answers[:])

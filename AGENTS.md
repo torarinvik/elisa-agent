@@ -128,9 +128,13 @@ These rules apply to all Elisa source in this repository.
   checked once. Keep the loop where it does more or reads better: it carries a
   value from one element to the next, as above, fills several arrays in one
   pass, leaves elements out or stops early. A new array of its own is a
-  comprehension, and a plain copy of one is `clone()`. Several values
-  are added to a list with one `extend([first, second, third])`, not with a
-  `push` for each.
+  comprehension, and a plain copy of one is `clone()`.
+
+- Every `push` is a possible flaw. Use it only where the better tools are not
+  adequate: a comprehension makes a new list, `extend` adds a view, a
+  comprehension or a written list, `clone()` copies, and a slice store fills.
+  A `push` is right for one value that is added when something happens, and in a
+  loop whose steps also change something else or read the list made so far.
 
 - In `for` loops, iterate over a view, sview or container directly
   (`for item in collection:`) rather than by index. Use a range-based loop only

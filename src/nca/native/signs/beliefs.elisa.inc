@@ -85,8 +85,7 @@ module Dense:
             grow(values, count, value)
 
         def grow[T](values: mutable darray[T]&, count: usize, value: T) -> void can[Memory.Allocate]:
-            while values.count < count |values|:
-                values.push(value)
+            values.extend([value for _ in values.count..<count])
 
         # Leaves out what a table holds from a place on.
         def cut[T](values: mutable darray[T]&, count: usize) -> void can[Memory.Allocate, Abort.Panic]:

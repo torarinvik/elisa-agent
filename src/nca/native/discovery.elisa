@@ -38,8 +38,7 @@ def list_subsets(count: i64, most: i64, limit: i64) -> darray[i64] can[Memory.Al
 
 # The numbers of a list of values, equal ones alike, in the order in which they come first.
 def number_values(values: py::Object, numbers: py::Object) -> darray[i64] error[NumberingError] can[Memory.Allocate, Abort.Panic]:
-    for at in 0..<PyList_Size(values).i64() |row: darray[i64] = []| -> row:
-        row.push(try PythonValues::value_number((try PythonCalls::listed(values, at)), numbers, PyDict_Size(numbers).i64()))
+    [try PythonValues::value_number((try PythonCalls::listed(values, at)), numbers, PyDict_Size(numbers).i64()) for at in 0..<PyList_Size(values).i64()]
 
 export pymodule discovery:
     class FeatureTree = FeatureTree

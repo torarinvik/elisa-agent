@@ -161,8 +161,7 @@ module PythonMethods:
             chances: py::Object = get PySequence_Tuple(answer) else raise NumberingError.Raised
             defer block:
                 Py_DecRef(chances)
-            for at in 0..<PyTuple_Size(chances) |read: darray[f64] = []| -> read:
-                read.push(try real_of(try PythonValues::item(chances, at)))
+            [try real_of(try PythonValues::item(chances, at)) for at in 0..<PyTuple_Size(chances)]
 
 # What the options at a place are worth to a class of the caller. The scatter is that of the record.
 handler static CallersOptions(worths: AskingWorths&, book: AskingBook&, worth: py::Object, place: py::Object, chance: f64, askings: py::Object) for OptionWorths:

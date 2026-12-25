@@ -92,8 +92,7 @@ module SignImage:
             try LearnerRows::fill_numbers(&boards.values, body, place)
             try LearnerRows::fill_numbers(&boards.ends, body, place)
             try LearnerRows::fill_numbers(&boards.right, body, place)
-            for _ in boards.ends |boards|:
-                boards.nothing.push(0)
+            boards.nothing.extend([0 for _ in boards.ends])
             raise SavedLearnerError.Damaged if not SignCase::fits(&boards, names) or (any sign in boards.signs.values where sign < 0 or sign >= Most)
             boards
 

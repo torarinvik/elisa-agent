@@ -32,8 +32,7 @@ module Subsets:
 
         def add_size(rows: mutable NumberRows&, count: i64, size: i64, limit: i64) -> void can[Memory.Allocate, Abort.Panic]:
             while rows.ends.count.i64() < limit |rows, chosen: darray[i64] = [number for number in 0..<size]|:
-                for number in chosen |rows|:
-                    rows.values.push(number)
+                rows.values.extend(chosen)
                 rows.ends.push(rows.values.count.i64())
                 break if not stepped(&chosen, count)
 

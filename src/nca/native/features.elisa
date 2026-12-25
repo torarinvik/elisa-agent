@@ -115,8 +115,7 @@ def listed(made: ComposedFeatures&) -> darray[i64] can[Memory.Allocate, Abort.Pa
 
 # The numbers of a list of types, equal ones alike.
 def number_types(types: py::Object, numbers: py::Object) -> darray[i64] error[NumberingError] can[Memory.Allocate, Abort.Panic]:
-    for at in 0..<PyList_Size(types).i64() |row: darray[i64] = []| -> row:
-        row.push(try PythonValues::value_number((try PythonCalls::listed(types, at)), numbers, PyDict_Size(numbers).i64()))
+    [try PythonValues::value_number((try PythonCalls::listed(types, at)), numbers, PyDict_Size(numbers).i64()) for at in 0..<PyList_Size(types).i64()]
 
 export pymodule features:
     fn compose_features

@@ -163,8 +163,7 @@ extend Native:
             return ([[]] if total == 0 else []) if count == 0
             return ([[total]] if total >= 1 else []) if count == 1
             for first in 1..<(total - count + 2) |parts: mutable darray[darray[i64]] = []| -> parts:
-                for rest in partitions(total - first, count - 1) |parts|:
-                    parts.push([(first if index == 0 else rest[index - 1]) for index in 0..<(rest.count + 1)])
+                parts.extend([[(first if index == 0 else rest[index - 1]) for index in 0..<(rest.count + 1)] for rest in partitions(total - first, count - 1)])
 
         # A candidate route: one unit, then one for each example evaluated, kept where its
         # values are new for its type, and the search's answer where they are the labels.

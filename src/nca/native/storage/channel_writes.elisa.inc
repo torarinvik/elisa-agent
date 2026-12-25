@@ -155,26 +155,22 @@ extend IndexedPages:
                 for edit in frame.edits |rows: mutable darray[u64] = [0, 0, 72, 0], data: mutable darray[u8] = channel_header([], frame.catalog, clock)| -> (rows, data):
                     data <- data.push(edit.channel.kind.u8())
                     data <- StoreRoots::append_word(data, edit.channel.position).append_word(edit.channel.used).append_word(edit.channel.entries)
-                    for byte in batches[edit.source].name |data|:
-                        data.push(byte)
+                    data.extend(batches[edit.source].name)
                     rows <- rows.extend([0, edit.channel.number, data.count.u64(), 0])
             for edit in frame.edits |rows: mutable darray[u64] = headers, data: mutable darray[u8] = catalog| -> PackedFrame{rows: rows, data: data}:
                 batch: ChannelBatch = batches[edit.source]
                 metadata: u64 = 2 * edit.channel.number
                 if edit.replacement.count > 0:
-                    for byte in edit.replacement |data|:
-                        data.push(byte)
+                    data.extend(edit.replacement)
                     rows <- rows.extend([metadata, batch.address, data.count.u64(), 0])
                 else:
                     live: view[ChannelWrite] = batch.writes[edit.first:batch.writes.count]
                     for row in live |data, rows|:
-                        for byte in row.bytes |data|:
-                            data.push(byte)
+                        data.extend(row.bytes)
                         rows <- rows.extend([metadata - 1, row.address, data.count.u64(), 0])
                     for row in live |data, rows|:
                         data <- data.push(2 if row.keyed else 0)
-                        for byte in row.key |data|:
-                            data.push(byte)
+                        data.extend(row.key)
                         rows <- rows.extend([metadata, row.address, data.count.u64(), 0])
 
 include "./channel_transactions.elisa.inc"

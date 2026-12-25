@@ -61,8 +61,8 @@ module OldPages:
         const NamedParent: cstr = "SELECT address, encoded FROM entries WHERE channel=?1 AND ref=?2"
 
         def with_word(data: mutable darray[u8], number: u64) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            for place in 0..<8 |data| -> data:
-                data.push((number >> (8 * place).u64()).u8())
+            data.extend([(number >> (8 * place).u64()).u8() for place in 0..<8])
+            data
 
         handler static Digesting(progress: mutable Sha256Progress&) for PageSink:
             def take(channel: u64, address: u64, bytes: view[u8]) -> void error[RootError]:

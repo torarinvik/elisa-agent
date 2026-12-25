@@ -79,7 +79,7 @@ module PageCaches:
         def row(cache: PageCache&, channel: i64, address: i64) -> i64 can[Abort.Panic]:
             PageLedgers::held_row(&cache.ledger, channel, address)
 
-        def page(cache: PageCache&, row: i64) -> view[u8] can[Abort.Panic]:
+        def page[@r](cache: PageCache& @r, row: i64) -> view[u8] @r can[Abort.Panic]:
             first: usize = cache.starts[row]
             cache.pool.bytes[first:first + cache.ledger.rows[row].size.usize()]
 

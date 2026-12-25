@@ -74,8 +74,7 @@ module PythonManifests:
             held: py::Object = get (try items(manifest, "effects")) else return null
             defer block:
                 Py_DecRef(held)
-            for at in 0..<PyTuple_Size(held) |names: darray[sview] = []| -> names:
-                names.push(try name_of(try PythonValues::item(held, at)))
+            [try name_of(try PythonValues::item(held, at)) for at in 0..<PyTuple_Size(held)]
 
         def slots_of(manifest: py::Object) -> isize error[NumberingError]:
             contract: py::Object = try PythonCalls::part(manifest, "contract")
