@@ -125,10 +125,17 @@ module BuildMarks:
             files.extend(BuildPlaces::files_in(BuildPlaces::within(installation, "scripts")[:]))
             [file.clone() for file in files if BuildPlaces::is_file(file[:])]
 
-        # The files that a source is made of, itself among them, one on a line, or null where the compiler does not say.
+        # The files that a source is made of, itself among them, one on a line, or null where the compiler does not say. Its own
+        # program answers in a tenth of the time that a launcher takes, which is asked only where that program cannot.
         def listed(tools: BuildTools&, words: view[darray[u8]], source: sview) -> darray[u8]? can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
+            told: darray[u8]? =
+                product: darray[u8] = BuildPlaces::compiled_product(tools)
+                told_files(product[:].sview(), words, source)
+            told if told is not null else told_files(tools.compiler[:].sview(), words, source)
+
+        def told_files(program: sview, words: view[darray[u8]], source: sview) -> darray[u8]? can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
             told: ToldProgram =
-                arguments: mutable darray[sview] = [tools.compiler[:].sview()]
+                arguments: mutable darray[sview] = [program]
                 arguments.extend([word[:].sview() for word in words])
                 arguments.extend(["-emit", "deps", source])
                 try HomePrograms::told(arguments[:]) else return null
