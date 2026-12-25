@@ -84,7 +84,7 @@ or as `--jobs` says, and puts them in place after all of them have been built.
 | Block and Gauss–Newton training on the CPU and Metal | Native; the loops of `MultilayerGLE` and `GLEPopulation` on a GPU are Python | yes | `make test-library` |
 | The same on CUDA | Native | yes | `make test-library` on a machine with such a card |
 | The same on ROCm | Written, never run | yes | none |
-| Policies: actor and critic for many environments or one, critics of all outcomes, learning from whole rollouts | Native, rollouts also on Metal | yes | `make test-library` |
+| Policies: actor and critic for many environments or one, critics of all outcomes, learning from whole rollouts | Native, rollouts also on Metal; `OwnedPolicies::made` and `OwnedRollouts::made` give learners that hold their own memory | yes | `make test-library` |
 | Predictions of what follows, contexts, corrections, goals, world models, plans and searches | Native; Python runs predictors on a GPU and plans that score with a function of the caller | yes | `make test-library` |
 | Exploration: bandits, curiosity, progress | Native | yes | `make test-library` |
 | Learning-rate schedules | Native | yes | `make test-library` |
