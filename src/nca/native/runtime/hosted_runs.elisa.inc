@@ -210,7 +210,9 @@ module HostedRuns:
 
         # What an expert has heard, now that it is to go on: also the answer to its question, if there is one and a trail is kept.
         def with_answer(run: PlanRun&, following: Following&, heard: mutable darray[i64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            heard.push(run.told[4]) if following.trail.kept and run.told[4] >= 0 else heard
+            if following.trail.kept and run.told[4] >= 0:
+                heard.push(run.told[4])
+            heard
 
         # Goes on with a question that an expert asked instead of answering.
         def asked(run: mutable PlanRun&, following: mutable Following&) -> void error[HostedError] can[Memory.Allocate, Abort.Panic]:

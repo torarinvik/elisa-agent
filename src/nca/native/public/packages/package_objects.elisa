@@ -128,9 +128,13 @@ module PackageObjects:
 
         # The type that a constructor with this reference builds from `arguments`, which are types in canonical form.
         def type_of(reference: sview, arguments: view[sview]) -> darray[u8] can[Memory.Allocate]:
-            for place, argument in arguments.enumerate() |name: mutable darray[u8] = reference[:].clone()| -> (name.push(TypeBytes::Close) if arguments.len > 0 else name):
-                name.push(TypeBytes::Open if place == 0 else TypeBytes::Comma)
-                name.extend(argument[:])
+            name: mutable darray[u8] =
+                for place, argument in arguments.enumerate() |opened: mutable darray[u8] = reference[:].clone()| -> opened:
+                    opened.push(TypeBytes::Open if place == 0 else TypeBytes::Comma)
+                    opened.extend(argument[:])
+            if arguments.len > 0:
+                name.push(TypeBytes::Close)
+            name
 
         # The manifest of an expert that an expert library describes. A library says nothing of relevant inputs or a witness.
         def described(library: ExpertManifest) -> ObjectManifest can[Memory.Allocate]:
