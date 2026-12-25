@@ -75,20 +75,21 @@ headers of Python, which it does not notice.
 | Adding a package from an index | Native, by `elisa-agent add`, which starts `git`, `curl` and `uv` or `pip`. Installing Python code needs the interpreter it is for | no, a program | `tests/objects/test_catalog.py`, `test_catalog_lock.py`, `test_downloads.py` |
 | **Learn** | | | |
 | Square-root ridge learner: train, predict, score, save, resume | Native | yes | `make test-library` |
-| Kalman filters, beliefs, particles, noise, calibration, change detection, least squares | Native; the Python classes keep their own state and call kernels | yes | `make test-library` |
+| Kalman filters, beliefs, particles, noise, calibration, change detection, least squares | Native; Python's estimators are handles, its noise, calibration and change classes hold an array that they lend | yes | `make test-library` |
 | Mixtures and teams of experts with a router | Native; Python steps single experts and runs fits of your own layers | yes | `make test-library`, `make test-native-experts` |
 | Objectives, row training, matrices | Native for Elisa programs; kernels from Python | no | `make test-native-objectives`, `test-native-rows`, `test-native-matrices` |
 | Dense networks and populations of them on the CPU: train, fit in many passes with callbacks, scores and checkpoints, predict, score, save, resume | Native | yes | `make test-library` |
 | Learned feedback and time constants, plasticity, learning-rate scales on the CPU | Native | yes | `make test-library` |
 | Block and Gauss–Newton training on the CPU and Metal | Native; the loops of `MultilayerGLE` and `GLEPopulation` on a GPU are Python | yes | `make test-library` |
-| The same on CUDA and ROCm | Written, never run | yes | none |
+| The same on CUDA | Native | yes | `make test-library` on a machine with such a card |
+| The same on ROCm | Written, never run | yes | none |
 | Policies: actor and critic for many environments or one, critics of all outcomes, learning from whole rollouts | Native, rollouts also on Metal | yes | `make test-library` |
 | Predictions of what follows, contexts, corrections, goals, world models, plans and searches | Native; Python runs predictors on a GPU and plans that score with a function of the caller | yes | `make test-library` |
 | Exploration: bandits, curiosity, progress | Native | yes | `make test-library` |
 | Learning-rate schedules | Native | yes | `make test-library` |
 | Metrics, held-out scores, choosing samples, drawing weights | Native | yes | `make test-library` |
 | Tables from CSV files, labels, files | Native | yes | `make test-library` |
-| Data sets, fitting histories | Python | no | `make test` |
+| Data sets, fitting histories | Native | yes | `make test-library` |
 | **Distributed** | | | |
 | Transport, collectives, reduction tree | Native | yes | `make test-native` |
 | Ridge fits on many processes: retry, cancel, resume, merge | Native | yes | `make test-native` |
