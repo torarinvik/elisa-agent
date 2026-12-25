@@ -76,7 +76,8 @@ def test_the_power_of_drifting_chances_matches_the_reference(seed: int) -> None:
     assert sure.before == old.before and sure.after == old.after
     assert sure.power() == pytest.approx(old.power(), abs=1e-13) and sure.drift(1.3) == pytest.approx(old.drift(1.3), abs=1e-13)
     read = sure.reading()(stated)
-    assert read == pytest.approx(old.reading()(stated), abs=1e-14) and read.shape == stated.shape
+    assert np.asarray(read) == pytest.approx(old.reading()(stated), abs=1e-14) and read.shape == stated.shape
+    assert sure.reading()(0.9) == read[1, 0]
 
 
 class World:

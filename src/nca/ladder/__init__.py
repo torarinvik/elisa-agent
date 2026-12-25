@@ -57,10 +57,8 @@ from functools import lru_cache
 from numbers import Integral
 from typing import Any
 
-import numpy as np
-import torch
-
 from nca.abi import Contract, Module
+from nca.buffers import doubles, flat, given, room
 from nca.native import required
 from nca.refinement.policies import (
     INFLATIONS as INFLATIONS,
@@ -170,53 +168,60 @@ def _ask(name: str, *arguments: Any) -> Any:
         raise kind(text) from error
 
 
-def _flat(values: torch.Tensor, dtype: torch.dtype) -> np.ndarray:
-    values = values.detach()
-    if values.dtype != dtype or values.device.type != "cpu":
-        values = values.cpu().to(dtype)
-    return np.ascontiguousarray(values.numpy()).reshape(-1)
+def _real(values: Any, name: str) -> memoryview:
+    """Real numbers as they are given. What keeps track of gradients is refused, since a reading does not carry them on."""
+    if getattr(values, "requires_grad", False):
+        raise ValueError(f"{name} must not keep track of gradients: give them detached, and take slopes from `Rung.slopes`")
+    try:
+        return given(values)
+    except (TypeError, OverflowError) as error:
+        raise ValueError(f"{name} must be real numeric values, finite and nonnegative") from error
 
 
-def _whole(values: torch.Tensor) -> np.ndarray:
-    """Whole numbers in 64 bits, those without a sign by the same bits."""
-    if values.dtype == torch.uint64:
-        return values.detach().cpu().contiguous().numpy().reshape(-1).view(np.int64)
-    return _flat(values, torch.int64)
+def _floating(values: memoryview) -> bool:
+    return (values.format or "B")[-1] in "fd"
 
 
-def _check_real(values: torch.Tensor, name: str) -> None:
-    if values.is_complex() or values.is_quantized:
-        raise ValueError(f"{name} must be real numeric values, finite and nonnegative")
+def _by_decision(kernel: str, values: memoryview, key: DecisionKey) -> memoryview:
+    """Numbers in binary64 for a decision, by what the kernel makes of whole ones, which may lie closer than binary64 tells."""
+    if _floating(values):
+        return flat(doubles(values))
+    output = room("d", values.nbytes // 8)
+    _ask(kernel, flat(values).cast("B").cast("q"), values.shape[-1], (values.format or "B")[-1] in "LQ", *_packed(key), output)
+    return output
 
 
-def _logs(log: torch.Tensor, key: DecisionKey) -> np.ndarray:
+def _logs(log: memoryview, key: DecisionKey) -> memoryview:
     """Log weights as binary64 numbers. Whole ones keep their differences among the decision's classes."""
-    if log.is_floating_point():
-        return _flat(log, torch.float64)
-    shifted = np.empty(log.numel())
-    _ask("whole_logs", _whole(log), log.shape[-1], log.dtype == torch.uint64, *_packed(key), shifted)
-    return shifted
+    return _by_decision("whole_logs", log, key)
 
 
-def _choosers(weights: torch.Tensor, key: DecisionKey) -> np.ndarray:
-    """Binary64 weights that choose as these do. Whole ones may lie closer together than binary64 tells apart."""
-    if weights.is_floating_point():
-        return _flat(weights, torch.float64)
-    marks = np.empty(weights.numel())
-    _ask("whole_marks", _whole(weights), weights.shape[-1], weights.dtype == torch.uint64, *_packed(key), marks)
-    return marks
+def _choosers(weights: memoryview, key: DecisionKey) -> memoryview:
+    """Binary64 weights that choose as these do."""
+    return _by_decision("whole_marks", weights, key)
+
+
+def logarithms(chances: Any) -> memoryview:
+    """The natural logarithm of each chance, minus infinity for none."""
+    numbers = flat(doubles(chances))
+    output = room("d", len(numbers))
+    _kernel("decoding").logarithms(numbers, output)
+    return output
 
 
 @dataclass(frozen=True)
 class RankedObservation:
     """An observation's log weights and the original binary64 ordering data.
 
-    The logits are a tensor; callers must treat it as read-only. The weights
+    Callers must treat the logits as read-only. The weights
     are an immutable snapshot and retain distinctions lost by logarithms.
     """
 
-    logits: torch.Tensor
+    logits: memoryview
     weights: tuple[float, ...]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "logits", _real(self.logits, "log weights"))
 
     def top(self, classes: Sequence[int] | None = None) -> int:
         """Return the first highest-weight class among the supplied indices."""
@@ -229,7 +234,7 @@ def _ranked_top(weights: Sequence[float], classes: Sequence[int] | None) -> int:
         raise ValueError("classes must contain valid class indices")
     # The weights of other classes need not be numbers that binary64 can hold.
     top = _kernel("decoding").ranked_argmax_checked(
-        np.asarray(weights if classes is None else [weights[i] for i in classes], dtype=np.float64))
+        doubles(weights if classes is None else [weights[i] for i in classes]))
     if top < 0:
         raise ValueError("classes must contain valid class indices" if top == -1 else
                          "ranked weights must be finite and nonnegative")
@@ -263,14 +268,14 @@ def ladder(modules: Sequence[Module], contract: Contract) -> list[Rung]:
     return [Rung(found[place]) for place in order]
 
 
-def risk(reading: torch.Tensor, classes: Decision = None) -> float:
+def risk(reading: Any, classes: Decision = None) -> float:
     """Error probability of the decision over ``classes`` (all if ``None``):
     the share outside the entry holding the most probable class listed."""
-    if reading.ndim != 1 or not len(reading):
+    weights = _real(reading, "decision weights")
+    if weights.ndim != 1 or not len(weights):
         raise ValueError("decision weights must be a nonempty vector")
-    _check_real(reading, "decision weights")
     key = decision_key(classes)
-    found: float = _ask("weights_risk", _flat(reading, torch.float64), _choosers(reading, key), *_packed(key))
+    found: float = _ask("weights_risk", flat(doubles(weights)), _choosers(weights, key), *_packed(key))
     return found
 
 
@@ -285,25 +290,25 @@ class Distribution:
     it, ``log`` operates on the returned probabilities and cannot recover it.
     """
 
-    lookup: Callable[[int, Decision], torch.Tensor]
+    lookup: Callable[[int, Decision], memoryview]
     revision: Callable[[int], int] | None
     source: object = field(default_factory=object, compare=False, repr=False)
-    log_lookup: Callable[[int, Decision], torch.Tensor] | None = None
+    log_lookup: Callable[[int, Decision], memoryview] | None = None
 
-    def __call__(self, i: int, decision: Decision) -> torch.Tensor:
+    def __call__(self, i: int, decision: Decision) -> memoryview:
         return self.lookup(i, decision)
 
-    def log(self, i: int, decision: Decision) -> torch.Tensor:
+    def log(self, i: int, decision: Decision) -> memoryview:
         if self.log_lookup is not None:
             return self.log_lookup(i, decision)
-        return torch.as_tensor(self.lookup(i, decision)).double().log()
+        return logarithms(self.lookup(i, decision))
 
 
-Reading = torch.Tensor | RankedReading
+Reading = memoryview | RankedReading
 
 
 Certificate = Callable[[Sequence[Reading], Callable[[int, Decision], float],
-                        Callable[[int, Decision], torch.Tensor]], dict[int, float] | None]
+                        Callable[[int, Decision], memoryview]], dict[int, float] | None]
 """``certificate(readings, risk, distribution)``: a risk account for the
 current readings, each charged item's finite nonnegative charge, computed with
 ``risk(i, decision)`` and the calibrated entry probabilities

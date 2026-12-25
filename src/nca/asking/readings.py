@@ -6,10 +6,9 @@ from array import array
 from collections.abc import Hashable, Mapping, Sequence
 from typing import Any
 
-import numpy as np
-
 from nca import native
 from nca.asking.record import refusing
+from nca.buffers import doubles, flat, room
 from nca.held import Held, Reported, check_methods, states
 
 
@@ -19,11 +18,12 @@ class Reading:
     def __init__(self, power: float) -> None:
         self.power, self._kernel = power, native.required("asking")
 
-    def __call__(self, chance: np.ndarray) -> np.ndarray:
-        stated = np.ascontiguousarray(chance, dtype=np.float64)
-        output = np.empty(np.shape(chance))
-        self._kernel.read_chances(stated.reshape(-1), self.power, output.reshape(-1))
-        return output
+    def __call__(self, chance: Any) -> float | memoryview:
+        """What a chance stands for; of several chances, what each does."""
+        stated = doubles(chance)
+        output = room("d", *stated.shape)
+        self._kernel.read_chances(flat(stated), self.power, flat(output))
+        return output if stated.ndim else float(output[()])
 
 
 class Sureness(Held, settled=("errors", "shrink"), decided=("after", "before", "drift")):

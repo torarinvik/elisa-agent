@@ -40,9 +40,8 @@ from random import Random
 from types import ModuleType
 from typing import Any
 
-import numpy as np
-
 from nca import native
+from nca.buffers import copied, flat, room, truths, wholes
 from nca.held import Held
 
 Observation = Sequence[Hashable]
@@ -215,29 +214,38 @@ class Relevance(Held,
         """
         self._judge([(observation, action, good)])
 
-    def judge_rows(self, rows: np.ndarray, actions: np.ndarray, good: np.ndarray) -> None:
+    def judge_rows(self, rows: Any, actions: Any, good: Any) -> None:
         """``judge`` for each of many coded judgements in order: a row of readings, an int64 action and a boolean verdict."""
-        codes, actions, good = self._columns(rows, actions), np.ascontiguousarray(actions), np.asarray(good)
-        if good.shape != actions.shape or good.dtype != np.bool_:
+        codes, numbers = self._columns(rows, actions)
+        try:
+            verdicts = truths(good)
+        except TypeError as error:
+            raise ValueError("each judgement has a boolean verdict") from error
+        if verdicts.shape != numbers.shape:
             raise ValueError("each judgement has a boolean verdict")
         try:
-            self._kernel.judge(self._learner, codes, actions, np.ascontiguousarray(good).view(np.uint8))
+            self._kernel.judge(self._learner, codes, numbers, verdicts)
         except self._kernel.EpisodeError as error:
             raise ValueError("a judgement has a non-negative action and a non-negative code for each component") from error
 
-    def votes_rows(self, rows: np.ndarray, actions: np.ndarray) -> np.ndarray:
+    def votes_rows(self, rows: Any, actions: Any) -> memoryview:
         """``votes`` for each of many coded questions: a row of readings and an int64 action."""
-        codes, tallies = self._columns(rows, actions), np.empty((len(actions), 2))
-        self._kernel.votes_into(self._learner, codes, np.ascontiguousarray(actions), tallies.ravel())
+        codes, numbers = self._columns(rows, actions)
+        tallies = room("d", len(numbers), 2)
+        self._kernel.votes_into(self._learner, codes, numbers, flat(tallies))
         return tallies
 
-    def _columns(self, rows: np.ndarray, actions: np.ndarray) -> np.ndarray:
+    def _columns(self, rows: Any, actions: Any) -> tuple[memoryview, memoryview]:
         if not self.coded:
             raise ValueError("only a coded learner is given rows of readings")
         codes = _coded_rows(rows, self.components)
-        if np.asarray(actions).dtype != np.int64 or np.shape(actions) != (len(codes),):
+        try:
+            numbers = wholes(actions)
+        except (TypeError, OverflowError) as error:
+            raise ValueError("each row of readings has an int64 action") from error
+        if numbers.shape != (len(codes),):
             raise ValueError("each row of readings has an int64 action")
-        return codes.ravel()
+        return flat(codes), numbers
 
     def votes(self, observation: Observation, action: Hashable) -> tuple[float, float]:
         """The weight of the sets that judge ``action`` at ``observation`` good, and of those that judge it bad."""
@@ -287,13 +295,15 @@ class Relevance(Held,
                 for index, order in zip(self.ordered, orders, strict=True)]
 
 
-def _coded_rows(rows: np.ndarray, width: int) -> np.ndarray:
-    """A copy of rows of codes. A code beyond the range of int64 is below zero there, and refused like any other."""
-    rows = np.asarray(rows)
-    if rows.ndim != 2 or rows.shape[1] != width:
+def _coded_rows(rows: Any, width: int) -> memoryview:
+    """Rows of codes, none of them below zero or beyond the range of int64."""
+    try:
+        codes = wholes(rows)
+    except (TypeError, OverflowError) as error:
+        raise ValueError("a coded learner reads non-negative integers") from error
+    if codes.ndim != 2 or codes.shape[1] != width:
         raise ValueError(f"coded judgements and questions are rows of {width} readings")
-    codes = np.array(rows, dtype=np.int64, order="C") if rows.dtype.kind in "iu" else None
-    if codes is None or (codes.size and codes.min() < 0):
+    if not native.required("decoding").nonnegative_arities(flat(codes)):
         raise ValueError("a coded learner reads non-negative integers")
     return codes
 
@@ -310,10 +320,9 @@ class RelevanceReplayWorkspace:
         return self._replay[1]
 
 
-def replay_histories(rows: np.ndarray, actions: np.ndarray, good: np.ndarray, queries: np.ndarray,
-                     asked: np.ndarray, *, action_count: int, largest: int, keep: float = 0.0,
-                     negligible: float = 1e-9, odds: bool = False, choice_seeds: np.ndarray | None = None,
-                     workspace: RelevanceReplayWorkspace | None = None) -> np.ndarray:
+def replay_histories(rows: Any, actions: Any, good: Any, queries: Any, asked: Any, *, action_count: int, largest: int, keep: float = 0.0,
+                     negligible: float = 1e-9, odds: bool = False, choice_seeds: Any | None = None,
+                     workspace: RelevanceReplayWorkspace | None = None) -> memoryview:
     """Judge independent coded histories and return good/bad weights per question.
 
     Supply int64 rows shaped (histories, steps, components), int64 actions
@@ -332,7 +341,8 @@ def replay_histories(rows: np.ndarray, actions: np.ndarray, good: np.ndarray, qu
         raise ValueError("counts of actions and components are non-negative integers")
     if not 0 <= keep < 1 or not 0 < negligible < 1:
         raise ValueError("a contradicted set keeps a share below one, and a negligible share is below one")
-    rows, actions, good, queries, asked = map(np.asarray, (rows, actions, good, queries, asked))
+    rows, actions, queries, asked = map(wholes, (rows, actions, queries, asked))
+    good = truths(good)
     if rows.ndim != 3 or not rows.shape[0] or rows.shape[:2] != actions.shape or good.shape != actions.shape:
         raise ValueError("expected one action and verdict per row in each history")
     histories, _, width = rows.shape
@@ -340,22 +350,18 @@ def replay_histories(rows: np.ndarray, actions: np.ndarray, good: np.ndarray, qu
         raise ValueError("expected one sequence of questions per history")
     if queries.shape not in ((histories, width), (*asked.shape, width)):
         raise ValueError("expected one observation per history or per question")
-    if good.dtype != np.bool_ or any(column.dtype != np.int64 for column in (rows, actions, queries, asked)):
-        raise TypeError("expected int64 codes and boolean verdicts")
     if choice_seeds is None:
-        answers = np.empty((*asked.shape, 2))
+        answers = room("d", *asked.shape, 2)
     else:
-        answers = np.array(choice_seeds)
+        answers = copied(wholes(choice_seeds))
         if not asked.shape[1] or answers.shape != (histories,):
             raise ValueError("selection requires questions and one seed per history")
-        if answers.dtype != np.int64:
-            raise TypeError("expected int64 choice seeds")
     kernel = native.required("relevance")
     replay = (workspace or RelevanceReplayWorkspace())._for(width, largest, float(keep), float(negligible), bool(odds))
     answer = kernel.replayed_votes if choice_seeds is None else kernel.replayed_choices
     try:
-        answer(replay, histories, action_count, rows.ravel(), actions.ravel(), good.view(np.uint8).ravel(), queries.ravel(),
-               asked.ravel(), answers.ravel())
+        answer(replay, histories, action_count, flat(rows), flat(actions), flat(good), flat(queries), flat(asked),
+               flat(answers))
     except kernel.EpisodeError as error:
         raise ValueError("a history has a reading below zero or an action outside the action range") from error
     return answers

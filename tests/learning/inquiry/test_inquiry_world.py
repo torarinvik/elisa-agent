@@ -162,7 +162,7 @@ def test_replay_reads_noncanonical_boolean_storage_without_mutating_it() -> None
     actions = np.tile(np.arange(3, dtype=np.int64), (2, 1))
     rows = np.empty((2, 3, 0), dtype=np.int64)
     for verdicts in (good, good[:, ::-1]):
-        votes = replay_histories(rows, actions, verdicts, rows, actions, action_count=3, largest=0)
+        votes = np.asarray(replay_histories(rows, actions, verdicts, rows, actions, action_count=3, largest=0))
         np.testing.assert_array_equal(votes[:, :, 0], verdicts.astype(float))
         np.testing.assert_array_equal(votes[:, :, 1], ~verdicts)
 

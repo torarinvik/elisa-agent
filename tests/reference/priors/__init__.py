@@ -105,7 +105,18 @@ def _restore_centered_decoded(rows: np.ndarray, decoded: Decoded | None, *,
 
 
 class ArityPrior(nca.priors.ArityPrior, decided=("decode", "log_normalizer", "partition", "supports")):
-    """The automaton of the package, whose sums and products are taken here."""
+    """The automaton of the package, whose sums and products are taken here, on arrays of NumPy."""
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        for name in ("transitions", "log_weights", "log_final"):
+            object.__setattr__(self, name, np.asarray(getattr(self, name)))
+
+    def _tables(self) -> tuple[memoryview, memoryview, memoryview, memoryview, int]:
+        return nca.priors.ArityPrior(self.alphabet, self.transitions, self.log_weights, self.log_final, self.start)._tables()
+
+    def _arrays(self, log_probs: np.ndarray) -> np.ndarray:
+        return np.asarray(self._rows(log_probs))
 
     def log_weight(self, arities: Sequence[int]) -> float:
         """Log prior weight, or -inf for a forbidden sequence."""
@@ -164,7 +175,7 @@ class ArityPrior(nca.priors.ArityPrior, decided=("decode", "log_normalizer", "pa
     def supports(self, log_probs: np.ndarray) -> bool:
         """Whether some accepted sequence has positive weight under the rows,
         decided by reachability alone, without adding or multiplying weights."""
-        rows = self._rows(log_probs)
+        rows = self._arrays(log_probs)
         allowed = (self.transitions >= 0) & (self.log_weights > -math.inf)
         reached = np.zeros(len(self.log_final), dtype=bool)
         reached[self.start] = True
@@ -176,7 +187,7 @@ class ArityPrior(nca.priors.ArityPrior, decided=("decode", "log_normalizer", "pa
 
     def log_normalizer(self, log_probs: np.ndarray) -> float:
         """Total accepted log weight."""
-        rows = self._rows(log_probs)
+        rows = self._arrays(log_probs)
         if not len(rows):
             return float(self.log_final[self.start])
         result = passes.log_normalizer(self, rows)
@@ -186,7 +197,8 @@ class ArityPrior(nca.priors.ArityPrior, decided=("decode", "log_normalizer", "pa
 
     def partition(self, log_probs: np.ndarray, selected: Sequence[int]) -> tuple[float, float]:
         """Log weights of the selected sequence and all other sequences."""
-        rows, selected, _ = self._chosen(log_probs, selected)
+        rows, selected = self._chosen(log_probs, selected)
+        rows = np.asarray(rows)
         if any(symbol not in self.alphabet for symbol in selected):
             return -math.inf, self.log_normalizer(rows)
         alternatives = np.full(len(self.log_final), -np.inf)
@@ -235,7 +247,7 @@ class ArityPrior(nca.priors.ArityPrior, decided=("decode", "log_normalizer", "pa
         try:
             return risk_from_partition(*self.partition(log_probs, selected))
         except _PartitionArithmeticError as failure:
-            shifted = _center_prior(self._rows(log_probs), self, require_common=False)
+            shifted = _center_prior(self._arrays(log_probs), self, require_common=False)
             if shifted is None:
                 raise
             centered, centered_prior, _, _ = shifted
@@ -246,7 +258,7 @@ class ArityPrior(nca.priors.ArityPrior, decided=("decode", "log_normalizer", "pa
 
     def best(self, log_probs: np.ndarray) -> tuple[int, ...] | None:
         """Maximum-weight sequence without computing sums or marginals (§27.2–3)."""
-        rows = self._rows(log_probs)
+        rows = self._arrays(log_probs)
         try:
             decoded = self.decode(rows)
             return None if decoded is None else decoded.arities
@@ -262,7 +274,7 @@ class ArityPrior(nca.priors.ArityPrior, decided=("decode", "log_normalizer", "pa
 
     def decode(self, log_probs: np.ndarray) -> Decoded | None:
         """Sum, maximize and marginalize reading weight times prior weight."""
-        rows = self._rows(log_probs)
+        rows = self._arrays(log_probs)
         try:
             return self._decode_rows(rows)
         except _MarginalPrecisionError as failure:
@@ -299,7 +311,7 @@ def tilt_prior(prior: ArityPrior, log_factors: Sequence[float]) -> ArityPrior:
     if factors.shape != (len(prior.alphabet),) or not np.all(np.isfinite(factors)):
         raise ValueError("requires one finite log factor per prior symbol")
     with np.errstate(over="ignore"):
-        weights = prior.log_weights + factors
+        weights = np.asarray(prior.log_weights) + factors
     finite = np.isfinite(prior.log_weights)
     if np.any(finite & ~np.isfinite(weights)):
         raise ValueError("tilted edge weights overflow")

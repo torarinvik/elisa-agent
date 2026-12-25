@@ -123,7 +123,7 @@ def test_prior_evidence_matches_enumerated_observation_likelihood(
         actual = prior.log_evidence(np.log(posterior), np.log(base))
         assert actual == pytest.approx(expected, abs=1e-12)
         scaled = priors.ArityPrior(prior.alphabet, prior.transitions,
-                                     prior.log_weights + 2, prior.log_final + 3)
+                                     np.asarray(prior.log_weights) + 2, np.asarray(prior.log_final) + 3)
         assert scaled.log_evidence(np.log(posterior), np.log(base)) == pytest.approx(actual)
 
 def test_prior_evidence_support_and_probability_validation() -> None:

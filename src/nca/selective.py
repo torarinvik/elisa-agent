@@ -43,7 +43,6 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-import torch
 
 from nca.abi import NOTHING, Contract, Message, Module, SequenceDemand, TypeId
 from nca.effects import effect_call, invoke_scoped
@@ -248,7 +247,7 @@ def element_certificate(consumer: Module, items: Sequence[tuple[int, int]],
     source: object | None = None
 
     def certificate(readings: Sequence[Reading], risk: Callable[[int, Decision], float],
-                    distribution: Callable[[int, Decision], torch.Tensor],
+                    distribution: Callable[[int, Decision], Any],
                     ) -> dict[int, float] | None:
         nonlocal source
         current_source = getattr(distribution, "source", distribution)
@@ -265,7 +264,7 @@ def element_certificate(consumer: Module, items: Sequence[tuple[int, int]],
                 if version is not None:
                     revisions[i] = version
 
-        def mapped_distribution(i: int, d: Decision) -> torch.Tensor:
+        def mapped_distribution(i: int, d: Decision) -> Any:
             return distribution(position[i], d)
 
         revision = getattr(distribution, "revision", None)
@@ -301,7 +300,7 @@ def element_floor(consumer: Module, items: Sequence[tuple[int, int]],
 
 
 def build_ladders(modules: Sequence[Module], route: Plan,
-                  validation: dict[TypeId, tuple[list[Any], torch.Tensor]],
+                  validation: dict[TypeId, tuple[list[Any], Any]],
                   ) -> dict[TypeId, list[Rung]]:
     """A calibrated ladder for every input type of the route's map body."""
     _, mapped = split_route(route)

@@ -4,20 +4,20 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping, MutableMapping, Sequence
 from dataclasses import replace
-import math
 from typing import Any
-
-import numpy as np
-import torch
 
 from nca import ladder as _ladder
 from nca.abi import Module
+from nca.buffers import copied, doubles, flat, in_rows, room, wholes
 from nca.effects import invoke_scoped
 from nca.held import Held
-from nca.ladder import Decision, DecisionKey, RankedObservation, _ask, _flat, _packed, decision_key
+from nca.ladder import Decision, DecisionKey, RankedObservation, _ask, _floating, _packed, _real, decision_key
 
 # What reads rows and decides by that reading in one call, for the types that keep the reading's own numbers.
-_READ_ALONG = {torch.float64: "rung_own_risks", torch.float32: "rung_own_risks_f32"}
+_READ_ALONG = {"d": "rung_own_risks", "f": "rung_own_risks_f32"}
+
+
+_LABELS = "calibration needs nonempty values and one integer label per value"
 
 
 class _Temperatures(MutableMapping[DecisionKey, float]):
@@ -50,72 +50,21 @@ class _Temperatures(MutableMapping[DecisionKey, float]):
         return len(_ask("rung_temperatures", self._kept)["entries"])
 
 
-class _Shares(torch.autograd.Function):
-    """A rung's shares for log weights that keep track of gradients."""
-
-    @staticmethod
-    def forward(ctx: Any, log: torch.Tensor, rung: Rung, key: DecisionKey, logarithmic: bool) -> torch.Tensor:
-        ctx.save_for_backward(log)
-        ctx.terms = key, rung.temperature(key), logarithmic
-        return rung._shares(log.detach(), key, logarithmic)
-
-    @staticmethod
-    def backward(ctx: Any, *wanted: Any) -> Any:
-        (log,), (key, temperature, logarithmic) = ctx.saved_tensors, ctx.terms
-        output = np.empty(log.numel())
-        _ask("shares_back", _flat(log, torch.float64), log.shape[-1], *_packed(key), temperature,
-             _flat(wanted[0], torch.float64), logarithmic, output)
-        return torch.from_numpy(output.reshape(log.shape)).to(log), None, None, None
-
-
-class _Risks(torch.autograd.Function):
-    """A rung's risks for log weights that keep track of gradients."""
-
-    @staticmethod
-    def forward(ctx: Any, log: torch.Tensor, rung: Rung, key: DecisionKey, choosers: np.ndarray) -> torch.Tensor:
-        ctx.save_for_backward(log)
-        ctx.terms = key, rung.temperature(key), choosers
-        return rung._risks(log.detach(), key, choosers)
-
-    @staticmethod
-    def backward(ctx: Any, *wanted: Any) -> Any:
-        (log,), (key, temperature, choosers) = ctx.saved_tensors, ctx.terms
-        output = np.empty(log.numel())
-        _ask("risks_back", _flat(log, torch.float64), choosers, log.shape[-1], *_packed(key), temperature,
-             _flat(wanted[0], torch.float64), output)
-        return torch.from_numpy(output.reshape(log.shape)).to(log), None, None, None
-
-
-def _weights(output: Any) -> np.ndarray:
+def _weights(output: Any) -> memoryview:
     """An expert's output as a vector of binary64 weights."""
-    if isinstance(output, np.ma.MaskedArray) and np.ma.is_masked(output):
+    masked = getattr(output, "mask", None)
+    if masked is not None and masked.any():
         raise ValueError("expert output must not contain masked weights")
-    weights = None
-    if isinstance(output, (tuple, list, np.ndarray)):
-        try:
-            raw = np.asarray(output)
-        except (TypeError, ValueError, RuntimeError):
-            raw = None
-        if raw is not None:
-            if raw.dtype.kind not in "biufO" or (raw.dtype.kind == "O" and any(
-                    isinstance(x, (str, bytes, complex, np.complexfloating)) or
-                    (isinstance(x, torch.Tensor) and x.is_complex()) for x in raw.flat)):
-                raise ValueError("expert output must contain real-valued weights")
-            try:
-                weights = np.asarray(raw, dtype=np.float64)
-            except (TypeError, ValueError, RuntimeError):
-                pass  # Some valid tensor-containing sequences require PyTorch conversion.
-    if weights is None:
-        given = output if isinstance(output, torch.Tensor) else torch.tensor(output)
-        if given.is_complex():
-            raise ValueError("expert output must contain real-valued weights")
-        weights = given.detach().cpu().to(torch.float64).numpy()
+    try:
+        weights = doubles(output)
+    except TypeError as error:
+        raise ValueError("expert output must contain real-valued weights") from error
     if weights.ndim != 1:
         raise ValueError("expert output must be a one-dimensional weight vector")
-    return np.ascontiguousarray(weights)
+    return weights
 
 
-def all_weights(module: Module, values: Sequence[Any]) -> list[np.ndarray]:
+def all_weights(module: Module, values: Sequence[Any]) -> list[memoryview]:
     """What an expert gives for each value, asked in their order, as vectors of binary64 weights."""
     return [_weights(invoke_scoped(module, value)) for value in values]
 
@@ -125,7 +74,7 @@ class Rung(Held, decided=("temperature",)):
     one for its full output and one for each restricted decision it serves."""
 
     def __init__(self, module: Module, temperatures: Mapping[DecisionKey, float] | None = None,
-                 held_out: tuple[torch.Tensor, torch.Tensor] | None = None) -> None:
+                 held_out: tuple[Any, Any] | None = None) -> None:
         self.module = module
         self._kept = _ask("open_rung")
         if held_out is not None:
@@ -150,23 +99,23 @@ class Rung(Held, decided=("temperature",)):
         self.temperatures.update(temperatures)
 
     @property
-    def held_out(self) -> tuple[torch.Tensor, torch.Tensor] | None:
+    def held_out(self) -> tuple[memoryview, memoryview] | None:
         """The observations and labels that decisions are fitted to, as copies."""
         known = _ask("rung_observations", self._kept)
         if not len(known["labels"]):
             return None
-        return (torch.tensor(known["logs"], dtype=torch.float64).reshape(-1, known["width"]),
-                torch.tensor(known["labels"], dtype=torch.int64))
+        return in_rows(doubles(known["logs"]), len(known["labels"]), known["width"]), wholes(known["labels"])
 
     @held_out.setter
-    def held_out(self, held_out: tuple[torch.Tensor, torch.Tensor] | None) -> None:
-        logs, labels = held_out if held_out is not None else (torch.empty((0, 0)), torch.empty(0))
-        self._kept = _ask("observing_rung", self._kept, _flat(logs, torch.float64), logs.shape[1],
-                          _flat(labels, torch.int64))
+    def held_out(self, held_out: tuple[Any, Any] | None) -> None:
+        logs, labels = (doubles(held_out[0]), wholes(held_out[1])) if held_out is not None else (room("d", 0, 0), room("q", 0))
+        self._kept = _ask("observing_rung", self._kept, flat(logs), logs.shape[1], flat(labels))
 
     def __getstate__(self) -> dict[str, Any]:
+        held_out = self.held_out
         return {**{name: value for name, value in vars(self).items() if name != "_kept"},
-                "temperatures": dict(self.temperatures), "held_out": self.held_out}
+                "temperatures": dict(self.temperatures),
+                "held_out": None if held_out is None else tuple(numbers.tolist() for numbers in held_out)}
 
     def __setstate__(self, state: Mapping[str, Any]) -> None:
         self._kept = _ask("open_rung")
@@ -179,26 +128,29 @@ class Rung(Held, decided=("temperature",)):
     def cost(self) -> float:
         return self.module.manifest.cost
 
-    def observe(self, value: Any) -> torch.Tensor:
+    def observe(self, value: Any) -> memoryview:
         """Binary64 log-probabilities with a smallest-positive numerical floor."""
         return self.observe_ranked(value).logits
 
     def observe_ranked(self, value: Any) -> RankedObservation:
         """Observe once while retaining exact binary64 weight ordering."""
         weights = _weights(invoke_scoped(self.module, value))
-        logs = np.empty_like(weights)
+        logs = room("d", len(weights))
         _ask("observed_logs", weights, logs)
-        return RankedObservation(torch.from_numpy(logs), tuple(weights.tolist()))
+        return RankedObservation(logs, tuple(weights.tolist()))
 
-    def calibrate(self, values: Sequence[Any], labels: torch.Tensor) -> None:
+    def calibrate(self, values: Sequence[Any], labels: Any) -> None:
         """Replace held-out observations and temperature only after fitting succeeds."""
-        if (not isinstance(labels, torch.Tensor) or labels.ndim != 1 or labels.is_quantized
-                or labels.is_floating_point() or labels.is_complex() or labels.dtype == torch.bool
-                or len(values) == 0 or labels.numel() != len(values)):
-            raise ValueError("calibration needs nonempty values and one integer label per value")
-        targets = _flat(labels, torch.int64).copy()
-        observations = torch.stack([self.observe(value) for value in tuple(values)])
-        self._kept = _ask("fit_rung", _flat(observations, torch.float64), observations.shape[1], targets)
+        try:
+            targets = copied(wholes(labels))
+        except OverflowError as error:
+            raise ValueError("calibration labels must be valid class indices") from error
+        except (TypeError, ValueError) as error:
+            raise ValueError(_LABELS) from error
+        if targets.ndim != 1 or not len(targets) or len(targets) != len(values):
+            raise ValueError(_LABELS)
+        observations = doubles([self.observe(value) for value in tuple(values)])
+        self._kept = _ask("fit_rung", flat(observations), observations.shape[1], targets)
 
     def temperature(self, classes: Decision = None) -> float:
         """Temperature of the decision over ``classes``, fitted on first use on
@@ -207,131 +159,124 @@ class Rung(Held, decided=("temperature",)):
         found: float = _ask("rung_temperature", self._kept, *_packed(decision_key(classes)))
         return found
 
-    def _shares(self, log: torch.Tensor, key: DecisionKey, logarithmic: bool) -> torch.Tensor:
-        if log.requires_grad and torch.is_grad_enabled():
-            tracked: torch.Tensor = _Shares.apply(log, self, key, logarithmic)
-            return tracked
+    def _shares(self, log: memoryview, key: DecisionKey, logarithmic: bool) -> memoryview:
         classes, sizes = _packed(key)
-        width, narrow = log.shape[-1], log.dtype == torch.float32
-        shape = (*log.shape[:-1], len(sizes) or width)
-        output = np.empty(math.prod(shape), dtype=np.float32 if narrow and not logarithmic else np.float64)
+        width, narrow = log.shape[-1], (log.format or "B")[-1] == "f"
+        output = room("f" if narrow and not logarithmic else "d", *log.shape[:-1], len(sizes) or width)
         if narrow:
-            _ask("rung_log_shares_f32" if logarithmic else "rung_shares_f32", self._kept, _flat(log, torch.float32),
-                 width, classes, sizes, output)
+            _ask("rung_log_shares_f32" if logarithmic else "rung_shares_f32", self._kept, flat(log), width, classes, sizes,
+                 flat(output))
         else:
-            _ask("rung_shares", self._kept, _ladder._logs(log, key), width, classes, sizes, logarithmic, output)
-        shares = torch.from_numpy(output.reshape(shape))
-        if logarithmic:
-            return shares if log.device.type in ("cpu", "mps") else shares.to(log.device)
-        return shares.to(log.device, log.dtype if log.is_floating_point() else torch.get_default_dtype())
+            _ask("rung_shares", self._kept, _ladder._logs(log, key), width, classes, sizes, logarithmic, flat(output))
+        return output
 
-    def _risks(self, log: torch.Tensor, key: DecisionKey, choosers: np.ndarray) -> torch.Tensor:
-        if log.requires_grad and torch.is_grad_enabled():
-            tracked: torch.Tensor = _Risks.apply(log, self, key, choosers)
-            return tracked
-        output = np.empty(log.shape[:-1])
-        _ask("rung_risks", self._kept, _ladder._logs(log, key), choosers, log.shape[-1], *_packed(key),
-             output.reshape(-1))
-        return torch.from_numpy(output)
+    def slopes(self, log: Any, wanted: Any, classes: Decision = None, *, logarithmic: bool = False) -> memoryview:
+        """How a result changes with each log weight, from how it changes with the entries of ``distribution`` (or of
+        ``log_distribution``), which is ``wanted``: what a caller needs who learns through a reading by gradients."""
+        rows, asked, key = _real(log, "log weights"), doubles(wanted), decision_key(classes)
+        output = room("d", *rows.shape)
+        _ask("shares_back", _ladder._logs(rows, key), rows.shape[-1], *_packed(key), self.temperature(key), flat(asked),
+             logarithmic, flat(output))
+        return output
 
-    def _own_risks(self, log: torch.Tensor, key: DecisionKey) -> torch.Tensor:
-        """The risks where the rows' own reading decides."""
-        output = np.empty(log.shape[:-1])
-        _ask(_READ_ALONG[log.dtype], self._kept, _flat(log, log.dtype), log.shape[-1], *_packed(key), output.reshape(-1))
-        return torch.from_numpy(output)
+    def risk_slopes(self, log: Any, wanted: Any, classes: Decision = None, *, ordering: Any = None) -> memoryview:
+        """The same from how a result changes with the risks of ``risk_batch``, which decides by ``ordering`` if it is given."""
+        rows, asked, key = _real(log, "log weights"), doubles(wanted), decision_key(classes)
+        choosers = _ladder._choosers(self.reading(rows) if ordering is None else _real(ordering, "ordering weights"), key)
+        output = room("d", *rows.shape)
+        _ask("risks_back", _ladder._logs(rows, key), choosers, rows.shape[-1], *_packed(key), self.temperature(key), flat(asked),
+             flat(output))
+        return output
 
     def _reads_plainly(self) -> bool:
         """Whether the kernel may read along with the risk, since nobody replaced ``reading``."""
         return type(self).reading is Rung.reading and "reading" not in vars(self)
 
-    def reading(self, log: torch.Tensor | RankedObservation) -> torch.Tensor:
+    def reading(self, log: Any) -> memoryview:
         """Numerical probabilities; ranked ordering remains on the observation."""
         return self._entries(log, None, logarithmic=False)
 
     def read(self, value: Any, classes: Decision, ranked: bool
-             ) -> tuple[RankedObservation, torch.Tensor, float | None]:
+             ) -> tuple[RankedObservation, memoryview, float | None]:
         """Observe a value once: what was seen, its reading, and the risk of a decision, or None where no held-out label
         tells how to calibrate it. ``ranked`` decides by the original weights, and otherwise the reading decides."""
         weights = _weights(invoke_scoped(self.module, value))
-        logs, reading = np.empty_like(weights), np.empty_like(weights)
+        logs, reading = room("d", len(weights)), room("d", len(weights))
         risk = _ask("rung_read", self._kept, weights, *_packed(decision_key(classes)), ranked, logs, reading)
-        return (RankedObservation(torch.from_numpy(logs), tuple(weights.tolist())), torch.from_numpy(reading),
+        return (RankedObservation(logs, tuple(weights.tolist())), reading,
                 None if risk < 0 else risk)
 
-    def risk(self, log: torch.Tensor | RankedObservation, classes: Decision = None, *,
-             reading: torch.Tensor | None = None) -> float:
+    def risk(self, log: Any, classes: Decision = None, *, reading: Any = None) -> float:
         """Calibrated error probability for one observation over ``classes``.
 
         A ranked observation chooses the winning class by its original weights;
-        a tensor chooses from its numerical reading. Consumers must use the
+        log weights choose from their numerical reading. Consumers must use the
         same choice: the numerical reading can contain ties. The optional
         ``reading`` reuses the numerical reading of this observation; callers
         must supply the reading for this observation and calibration.
         """
         key = decision_key(classes)
         if isinstance(log, RankedObservation):
-            log, choosers = log.logits, np.asarray(log.weights, dtype=np.float64)
-        elif reading is None and log.ndim == 1 and log.dtype in _READ_ALONG and self._reads_plainly():
-            return float(self._own_risks(log.detach()[None], key)[0])
+            rows, choosers = log.logits, doubles(log.weights)
         else:
-            weights = self.reading(log) if reading is None else reading
-            if log.ndim != 1:
+            rows = _real(log, "log weights")
+            if rows.ndim != 1:
                 raise ValueError("decision risk requires a one-dimensional logit vector")
-            if not isinstance(weights, torch.Tensor) or weights.shape != log.shape:
+            if reading is None and rows.format in _READ_ALONG and self._reads_plainly():
+                output = room("d", 1)
+                _ask(_READ_ALONG[rows.format], self._kept, rows, len(rows), *_packed(key), output)
+                return float(output[0])
+            weights = _real(self.reading(rows) if reading is None else reading, "reused reading")
+            if weights.shape != rows.shape:
                 raise ValueError("reused reading must match the observation's shape")
-            _ladder._check_real(log, "log weights")
-            _ladder._check_real(weights, "reused reading")
             choosers = _ladder._choosers(weights, key)
-        found: float = _ask("rung_risk", self._kept, _ladder._logs(log, key), choosers, *_packed(key))
+        found: float = _ask("rung_risk", self._kept, _ladder._logs(rows, key), choosers, *_packed(key))
         return found
 
-    def risk_batch(self, log: torch.Tensor, classes: Decision = None, *,
-                   reading: torch.Tensor | None = None,
-                   ordering: torch.Tensor | None = None) -> torch.Tensor:
-        """Calibrated decision risks for logits with leading batch dimensions.
+    def risk_batch(self, log: Any, classes: Decision = None, *, reading: Any = None, ordering: Any = None) -> memoryview:
+        """Calibrated decision risks for logits with leading batch dimensions, in binary64.
 
         Selection follows the numerical reading unless original ordering weights
         are supplied. A supplied reading must belong to the same observation and
         calibration; ordering weights must belong to the same observation and
         be floating-point values used by the consumer for its selection. Supply
-        at most one of them. The binary64 risks are on the CPU.
+        at most one of them.
         """
-        if not isinstance(log, torch.Tensor) or log.ndim < 2 or log.shape[-1] == 0:
+        rows, key = _real(log, "log weights"), decision_key(classes)
+        if rows.ndim < 2 or rows.shape[-1] == 0:
             raise ValueError("batched risk requires logits with a nonempty final dimension")
         if reading is not None and ordering is not None:
             raise ValueError("supply either a reused reading or ordering weights")
         supplied = ordering if ordering is not None else reading
-        if supplied is not None and (not isinstance(supplied, torch.Tensor) or supplied.shape != log.shape):
+        output = room("d", *rows.shape[:-1])
+        if supplied is None and rows.format in _READ_ALONG and self._reads_plainly():
+            _ask(_READ_ALONG[rows.format], self._kept, flat(rows), rows.shape[-1], *_packed(key), flat(output))
+            return output
+        weights = _real(self.reading(rows) if supplied is None else supplied, "reused reading or ordering")
+        if weights.shape != rows.shape:
             raise ValueError("reused reading or ordering must match the observation's shape")
-        if ordering is not None and not ordering.is_floating_point():
-            raise ValueError("ordering weights must use a floating-point dtype")
-        _ladder._check_real(log, "log weights")
-        key = decision_key(classes)
-        if supplied is None:
-            if log.dtype in _READ_ALONG and not (log.requires_grad and torch.is_grad_enabled()) and self._reads_plainly():
-                return self._own_risks(log, key)
-            supplied = self.reading(log.detach())
-        _ladder._check_real(supplied, "reused reading or ordering")
-        return self._risks(log, key, _ladder._choosers(supplied, key))
+        if ordering is not None and not _floating(weights):
+            raise ValueError("ordering weights must use a floating-point type")
+        _ask("rung_risks", self._kept, _ladder._logs(rows, key), _ladder._choosers(weights, key), rows.shape[-1],
+             *_packed(key), flat(output))
+        return output
 
-    def distribution(self, log: torch.Tensor | RankedObservation, classes: Decision = None) -> torch.Tensor:
+    def distribution(self, log: Any, classes: Decision = None) -> memoryview:
         """Calibrated probabilities of the decision's entries: each entry's
         share of the classes it ranges over, under the decision's temperature.
         Leading batch dimensions are preserved.
         """
         return self._entries(log, classes, logarithmic=False)
 
-    def log_distribution(self, log: torch.Tensor | RankedObservation, classes: Decision = None) -> torch.Tensor:
+    def log_distribution(self, log: Any, classes: Decision = None) -> memoryview:
         """Log probabilities retaining underflowed mass, with optional batch dimensions."""
         return self._entries(log, classes, logarithmic=True)
 
-    def _entries(self, log: torch.Tensor | RankedObservation, classes: Decision, *, logarithmic: bool) -> torch.Tensor:
-        if isinstance(log, RankedObservation):
-            log = log.logits
-        if log.ndim == 0:
+    def _entries(self, log: Any, classes: Decision, *, logarithmic: bool) -> memoryview:
+        rows = log.logits if isinstance(log, RankedObservation) else _real(log, "log weights")
+        if rows.ndim == 0:
             raise ValueError("a decision's distribution requires a one-dimensional logit vector or rows of them")
-        _ladder._check_real(log, "log weights")
-        return self._shares(log, decision_key(classes), logarithmic)
+        return self._shares(rows, decision_key(classes), logarithmic)
 
 
 class SecondLook:
@@ -345,5 +290,5 @@ class SecondLook:
                                 cost=module.manifest.cost * (count + 1))
 
     def invoke(self, value: Any) -> tuple[float, ...]:
-        readings = np.asarray([invoke_scoped(self.module, v) for v in (value, *self.views(value))], dtype=np.float64)
-        return tuple(_ask("mean_row", readings.reshape(-1), readings.shape[1]))
+        readings = doubles([invoke_scoped(self.module, v) for v in (value, *self.views(value))])
+        return tuple(_ask("mean_row", flat(readings), readings.shape[1]))

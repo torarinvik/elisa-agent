@@ -61,7 +61,7 @@ def agree(actual: Any, expected: Any) -> bool:
         return isinstance(expected, type(actual)) and agree(tuple(vars(actual).values())[:4], tuple(vars(expected).values())[:4])
     if isinstance(actual, tuple):
         return isinstance(expected, tuple) and len(actual) == len(expected) and all(map(agree, actual, expected))
-    if isinstance(actual, (float, np.ndarray)):
+    if isinstance(actual, (float, memoryview)):
         return np.shape(actual) == np.shape(expected) and bool(np.allclose(actual, expected, rtol=1e-11, atol=1e-11))
     if isinstance(actual, priors.ArityPrior):
         return isinstance(expected, priors.ArityPrior) and all(

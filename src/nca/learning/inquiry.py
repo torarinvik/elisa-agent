@@ -64,15 +64,16 @@ The probes and their meanings are the caller's; the learner only finds which
 of them to look through.
 """
 
+from array import array
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
+from itertools import compress
 from operator import attrgetter, is_
 from pathlib import Path
 from random import Random
 from typing import Any, NamedTuple
 
-import numpy as np
-
 from nca import native
+from nca.buffers import copied, doubles, flat, picked, room, truths, wholes
 
 from .indexed_inquiry import (
     IndexedInquiryReplay,
@@ -174,8 +175,8 @@ class Inquiry(Held, settled=("probes", "turns"), decided=("observe",)):
 
     def _take(self, kernel: Any, learner: Any) -> None:
         self._kernel, self._learner = kernel, learner
-        self._catalog: tuple[InquiryActionCatalog, np.ndarray] | None = None
-        self._candidates: tuple[tuple[Sequence[int], ...], np.ndarray, np.ndarray] | None = None
+        self._catalog: tuple[InquiryActionCatalog, memoryview] | None = None
+        self._candidates: tuple[tuple[Sequence[int], ...], memoryview, memoryview] | None = None
         self._ask_anew()
 
     def _ask_anew(self) -> None:
@@ -349,8 +350,8 @@ class Inquiry(Held, settled=("probes", "turns"), decided=("observe",)):
         self._judged(self._coded(readings), [self._numbers[action] for _, action, _ in judged],
                      bytes(bool(good) for _, _, good in judged))
 
-    def _judged(self, codes: Sequence[int] | np.ndarray, actions: Sequence[int] | np.ndarray,
-                good: bytes | np.ndarray) -> None:
+    def _judged(self, codes: Sequence[int] | memoryview, actions: Sequence[int] | array | memoryview,
+                good: bytes | memoryview) -> None:
         try:
             changed = self._kernel.judge(self._learner, codes, actions, good)
         except self._kernel.EpisodeError as error:
@@ -358,45 +359,38 @@ class Inquiry(Held, settled=("probes", "turns"), decided=("observe",)):
         if changed:
             self._ask_anew()
 
-    def judge_rows(self, rows: np.ndarray, actions: Sequence[Hashable], good: Sequence[bool] | np.ndarray) -> None:
+    def judge_rows(self, rows: Any, actions: Sequence[Hashable], good: Any) -> None:
         """Judge coded readings, with one column per probe and one verdict per row."""
         self._expect_codes()
-        rows = _coded_rows(rows, len(self.probes))
+        rows = copied(_coded_rows(rows, len(self.probes)))  # hashing a label runs the caller's code
         labels, flags = tuple(actions), bytes(map(bool, good))
         if len(labels) != len(rows) or len(flags) != len(rows):
             raise ValueError("each row of readings has one action and one verdict")
-        numbers = np.fromiter(map(self._numbers.__getitem__, labels), dtype=np.int64, count=len(labels))
-        self._judged(rows.ravel(), numbers, flags)
+        self._judged(flat(rows), array("q", map(self._numbers.__getitem__, labels)), flags)
 
-    def judge_indexed_rows(self, rows: np.ndarray, actions: np.ndarray, good: np.ndarray, *,
+    def judge_indexed_rows(self, rows: Any, actions: Any, good: Any, *,
                            catalog: InquiryActionCatalog) -> None:
         """Judge numeric rows with int64 action IDs and a boolean verdict column. IDs index the action catalog."""
         self._expect_codes()
-        rows, actions, good = map(np.asarray, (rows, actions, good))
+        rows, actions, good = wholes(rows), wholes(actions), truths(good)
         if rows.ndim != 2 or rows.shape[1] != len(self.probes) or actions.shape != (len(rows),) or good.shape != actions.shape:
             raise ValueError("expected one indexed action and verdict per coded observation")
-        if rows.dtype != np.int64 or actions.dtype != np.int64 or good.dtype != np.bool_:
-            raise TypeError("expected int64 readings and action IDs and boolean verdicts")
-        self._judged(np.ascontiguousarray(rows).ravel(), self._numbered(actions, catalog),
-                     np.ascontiguousarray(good).view(np.uint8))
+        self._judged(flat(rows), self._numbered(actions, catalog), good)
 
-    def votes_indexed_rows(self, rows: np.ndarray, actions: np.ndarray, *,
-                           catalog: InquiryActionCatalog) -> np.ndarray:
+    def votes_indexed_rows(self, rows: Any, actions: Any, *,
+                           catalog: InquiryActionCatalog) -> memoryview:
         """Vote on coded observations already projected onto the current view.
 
         Each row is in the same order and coding as the result of observing the
         requested action. Action IDs index the supplied catalog.
         """
         self._expect_codes()
-        rows, actions = np.asarray(rows), np.asarray(actions)
+        rows, actions = wholes(rows), wholes(actions)
         if actions.ndim != 1 or rows.shape != (len(actions), len(self.view)):
             raise ValueError("expected one row over the current view per indexed action")
-        if rows.dtype != np.int64 or actions.dtype != np.int64:
-            raise TypeError("expected int64 readings and action IDs")
-        votes = np.empty((len(actions), 2))
+        votes = room("d", len(actions), 2)
         try:
-            self._kernel.votes_viewed(self._learner, np.ascontiguousarray(rows).ravel(), self._numbered(actions, catalog),
-                                      votes.ravel())
+            self._kernel.votes_viewed(self._learner, flat(rows), self._numbered(actions, catalog), flat(votes))
         except self._kernel.EpisodeError as error:
             raise ValueError("invalid coded relevance query") from error
         return votes
@@ -405,26 +399,26 @@ class Inquiry(Held, settled=("probes", "turns"), decided=("observe",)):
         if not isinstance(self._names, SelfCodes):
             raise ValueError("only a coded learner is given rows of readings")
 
-    def _numbered(self, actions: np.ndarray, catalog: InquiryActionCatalog) -> np.ndarray:
+    def _numbered(self, actions: memoryview, catalog: InquiryActionCatalog) -> memoryview:
         """The learner's numbers for a catalog's."""
-        if len(actions) and (actions.min() < 0 or actions.max() >= len(catalog.actions)):
-            raise ValueError("action ID outside the inquiry catalog")
         if self._catalog is None or self._catalog[0] is not catalog:
-            self._catalog = catalog, np.array([self._numbers[action] for action in catalog.actions], dtype=np.int64)
-        return self._catalog[1][actions]
+            self._catalog = catalog, wholes([self._numbers[action] for action in catalog.actions])
+        numbers = picked(self._catalog[1], actions)
+        if numbers is None:
+            raise ValueError("action ID outside the inquiry catalog")
+        return numbers
 
     def cost(self, subset: Sequence[int], action: Hashable) -> float:
         """What the set leaves unexplained of the judgements ``action`` shares: those outside their class's majority,
         and ``price`` a class."""
-        members = np.arange(len(self.probes), dtype=np.int64)[list(subset)]
-        return self._kernel.costs(self._learner, members, [0, len(members)], self._numbers.get(action, -1))[0]
+        return self.costs((tuple(subset),), action)[0]
 
-    def costs(self, subsets: Sequence[Sequence[int]], action: Hashable) -> np.ndarray:
+    def costs(self, subsets: Sequence[Sequence[int]], action: Hashable) -> memoryview:
         """Score candidate probe sets in order, sharing one projection of the history."""
         members, ends = self._candidate_columns(subsets)
-        return np.array(self._kernel.costs(self._learner, members, ends, self._numbers.get(action, -1)), dtype=np.float64)
+        return doubles(self._kernel.costs(self._learner, members, ends, self._numbers.get(action, -1)))
 
-    def _candidate_columns(self, subsets: Sequence[Sequence[int]]) -> tuple[np.ndarray, np.ndarray]:
+    def _candidate_columns(self, subsets: Sequence[Sequence[int]]) -> tuple[memoryview, memoryview]:
         """Reuse only the last immutable index layout. Scores always use current judgements."""
         rows = tuple(subsets)
         cached = self._candidates
@@ -438,19 +432,29 @@ class Inquiry(Held, settled=("probes", "turns"), decided=("observe",)):
         reusable = True
         for row in rows:
             indices = tuple(row)
-            if indices and isinstance(indices[0], (bool, np.bool_)):
+            if indices and type(indices[0]) is not int and (mask := _mask(indices, len(probes))) is not None:
                 reusable = False
-                packed.extend(np.arange(len(probes), dtype=np.int64)[list(indices)].tolist())
+                packed.extend(compress(probes, mask))
             else:
                 reusable = reusable and type(row) is tuple
                 for index in indices:
                     reusable = reusable and type(index) is int
                     packed.append(probes[index])
             offsets.append(len(packed))
-        members = np.asarray(packed, dtype=np.int64)
-        ends = np.asarray(offsets, dtype=np.int64)
+        members, ends = wholes(packed), wholes(offsets)
         self._candidates = (rows, members, ends) if reusable else None
         return members, ends
+
+
+def _mask(indices: tuple[Any, ...], probes: int) -> memoryview | None:
+    """A set of probes as one truth value for each, or ``None`` where it isn't given so."""
+    try:
+        mask = truths(indices)
+    except TypeError:
+        return None
+    if len(mask) != probes:
+        raise IndexError("a set of probes given by truth values has one for each probe")
+    return mask
 
 
 class WorldRun(NamedTuple):
@@ -486,9 +490,9 @@ class World:
             raise ValueError("an inquiry runs a non-negative number of steps over probes with a valid view")
         placed = _turns(probes, turns)
         kernel = native.required("inquiry")
-        actions, verdicts = np.zeros(steps, dtype=np.int64), np.zeros(steps, dtype=np.uint8)
+        actions, verdicts = room("q", steps), room("B", steps)
         learner = kernel.create(probes, -1, largest, float(keep), float(price), -1 if limit is None else limit,
                                 -1 if shortlist is None else shortlist, bool(odds), bool(pairs), bool(coarsest), bool(sheds),
                                 bool(alike), bool(steady), [place for turn in placed for place in turn], (), seed)
         ran = kernel.run(learner, self._path, 0, actions, verdicts)
-        return WorldRun(actions[:ran].tolist(), verdicts[:ran].astype(bool).tolist(), kernel.looking(learner))
+        return WorldRun(actions[:ran].tolist(), list(map(bool, verdicts[:ran])), kernel.looking(learner))

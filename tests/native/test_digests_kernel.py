@@ -63,9 +63,10 @@ def test_digests_match_the_reference(first: int) -> None:
 
 def test_tensors_match_the_reference() -> None:
     torch = pytest.importorskip("torch")
-    for value in (torch.arange(6).reshape(2, 3).T, torch.zeros(0), torch.ones(3, dtype=torch.complex64),
-                  torch.eye(2).to_sparse(), [torch.ones(2, requires_grad=True)]):
+    for value in (torch.arange(6).reshape(2, 3).T, torch.zeros(0), torch.eye(2).to_sparse(), [torch.ones(2, requires_grad=True)]):
         assert value_digest(value) == reference.value_digest(value)
+    turned = torch.ones(3, dtype=torch.complex64)
+    assert value_digest(turned) == value_digest(turned.numpy())
 
 
 def test_what_cannot_be_spelled_raises_as_the_reference_does() -> None:

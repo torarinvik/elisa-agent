@@ -11,7 +11,7 @@ import pytest
 from packaging.markers import Marker
 
 ROOT = Path(__file__).resolve().parent.parent
-EXPORT = ("export", "--frozen", "--offline", "--no-dev", "--group", "build",
+EXPORT = ("export", "--frozen", "--offline", "--no-default-groups", "--group", "build",
           "--no-emit-project", "--no-header")
 
 

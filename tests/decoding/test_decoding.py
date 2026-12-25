@@ -28,10 +28,10 @@ def test_arity_validation_accepts_integer_arrays_without_changing_semantics(refe
         use_reference(monkeypatch, globals())
     for values in (np.array([0, 1, 2], dtype=np.int32),
                    np.array([0, 2**64 - 1], dtype=np.uint64),
-                   np.arange(12, dtype=np.int64)[::2], (True, 1)):
+                   np.arange(12, dtype=np.int64)[::2], (2, 1)):
         assert decoding._valid_arities(values)
     for values in (np.array([0, -1], dtype=np.int64), np.array([0.0, 1.0]),
-                   np.array([True, False]), (np.bool_(True), 1)):
+                   np.array([True, False]), (True, 1), (np.bool_(True), 1)):
         assert not decoding._valid_arities(values)
 
 
@@ -1219,8 +1219,8 @@ def test_banded_split_limits_storage_to_largest_row_interval(
     centre = [1] * m + [0]
     split = decoding.Split(rows, (0, 1, 2), centre, 2)
     stored = SplitReference(rows, (0, 1, 2), centre, 2)
-    assert stored.width == max(1, int((split.high - split.low + 1).max())) == 4
-    assert stored.forward.size == int(np.maximum(0, split.high - split.low + 1).sum())
+    assert stored.width == max(1, int((np.subtract(split.high, split.low) + 1).max())) == 4
+    assert stored.forward.size == int(np.maximum(0, np.subtract(split.high, split.low) + 1).sum())
     expected = formats._banded_passes(rows, (0, 1, 2), centre, 2)
     assert expected is not None
     for k in (0, m // 2, m - 1):
@@ -1395,7 +1395,7 @@ def test_banded_split_packs_rows_around_nonzero_states(
     for arity in path:
         centre.append(centre[-1] - 1 + arity)
     split = decoding.Split(rows, (0, 1, 2), centre, 1)
-    assert SplitReference(rows, (0, 1, 2), centre, 1).width == 2 < int(split.high.max())
+    assert SplitReference(rows, (0, 1, 2), centre, 1).width == 2 < max(split.high)
     for k in (0, 5, 10, 15, 20):
         rows[k] = np.log(rng.dirichlet(np.ones(3)))
         actual = split.climb(k, rows[k])
@@ -1456,7 +1456,7 @@ def test_packed_split_matches_independently_enumerated_bands(
                 centre = rng.integers(-1, m + 2, size=m + 1).tolist()
             half = int(rng.integers(0, 4))
             split = decoding.Split(rows, alphabet, centre, half)
-            lengths = np.maximum(0, split.high - split.low + 1)
+            lengths = np.maximum(0, np.subtract(split.high, split.low) + 1)
             stored = SplitReference(rows, alphabet, centre, half)
             np.testing.assert_array_equal(np.diff(stored.offsets), lengths)
             assert stored.forward.size == int(lengths.sum())
@@ -1505,8 +1505,8 @@ def test_split_kernels_match_the_reference_on_huge_arities(alphabet: tuple[int, 
     rng = np.random.default_rng(291)
     rows = np.log(rng.dirichlet(np.ones(len(alphabet)), size=13))
     cursor, reference = decoding.Split(rows, alphabet), SplitReference(rows, alphabet)
-    assert not cursor.arities.flags.writeable
-    with pytest.raises(ValueError):
+    assert cursor.arities.readonly
+    with pytest.raises(TypeError):
         cursor.arities[0] = 0
     for k in (0, 6, 12):
         rows[k] = np.log(rng.dirichlet(np.ones(len(alphabet))))
@@ -1568,9 +1568,7 @@ def test_cursors_copy_fortran_input_to_contiguous_private_rows(
     split = decoding.Split(rows)
     cursor = decoding.CertifiedSplit(rows)
     for owned in (split.log_probs, cursor.log_probs):
-        assert owned.flags.c_contiguous
-        assert np.shares_memory(owned, owned.reshape(-1))
-        assert not np.shares_memory(owned, rows)
+        assert owned.c_contiguous and not np.shares_memory(np.asarray(owned), rows)
     update = np.log([0.00002, 0.99996, 0.00002])
     rows[3] = update
     actual_z, _ = split.climb(3, update)

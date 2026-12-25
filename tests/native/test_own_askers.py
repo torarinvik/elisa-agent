@@ -6,6 +6,7 @@ from collections.abc import Hashable, Iterable
 from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import pytest
 from reference import asking as reference
 from test_native_asking import REQUESTS, lived
@@ -86,7 +87,7 @@ def owned(module: Any, stated: Iterable[str], calls: list[str]) -> Any:
 
         def reading(self) -> Any:
             calls.append("reading")
-            return lambda chance: 0.5 * chance + 0.25
+            return lambda stated: 0.5 * np.asarray(stated) + 0.25
 
     class OwnTrust(module.Trust):  # type: ignore[misc]
         def note(self, said: Any, named: int) -> None:

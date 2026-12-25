@@ -58,7 +58,11 @@ export pymodule decoding:
     fn selection_finish = Whole::selection_finish
     fn posterior_rows_valid = NormalizedRows::posterior
     fn normalized_rows_fast = NormalizedRows::fast
+    fn normalized_rows = LogEvidence::normalized
+    fn rows_within_one = NormalizedRows::within_one
+    fn logarithms = NormalizedRows::logarithms
     fn nonnegative_arities = FormatSymbols::nonnegative
+    fn leads_to_states = FormatSymbols::leads_to_states
     fn clamp_format_symbols = FormatSymbols::clamp
     fn clamp_unsigned_format_symbols = FormatSymbols::clamp_unsigned
     fn upper_sum = RoundedSums::upper_sum
@@ -74,6 +78,7 @@ export pymodule decoding:
     fn decode = Packed::format_linear
     fn decode_log = Packed::format_log
     fn decode_many = FormatBatch::decoded
+    fn marked_batch = FormatBatch::marked
     fn tail_mass_summary = Packed::tail_mass
     fn tail_block_summary = Packed::tail_blocks
     fn initial_band_changes_scaled = Packed::initial_changes

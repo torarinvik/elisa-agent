@@ -24,9 +24,8 @@ from itertools import accumulate, pairwise
 from pathlib import Path
 from typing import Any, NoReturn
 
-import numpy as np
-
 from nca import native
+from nca.buffers import singles
 
 _NO_LOSS = "the loss of a reading must be a number"
 
@@ -184,7 +183,7 @@ def choose(losses: Mapping[str, float], own: str) -> str:
         raise ValueError(_NO_LOSS) from None
 
 
-def shortlist(library: BlockLibrary, index: KeyIndex, key: np.ndarray, near: int, read: int) -> tuple[str, ...]:
+def shortlist(library: BlockLibrary, index: KeyIndex, key: Any, near: int, read: int) -> tuple[str, ...]:
     """The blocks worth trying for a key: those nearest it, then those most experts read, each once.
 
     How many are tried is set by ``near`` and ``read`` and not by how many the library holds.
@@ -251,21 +250,21 @@ class KeyIndex:
     def __len__(self) -> int:
         return self._count
 
-    def _vector(self, values: np.ndarray) -> np.ndarray:
-        vector = np.ascontiguousarray(values, np.float32)
+    def _vector(self, values: Any) -> memoryview:
+        vector = singles(values)
         if vector.shape != (self.width,):
             raise ValueError("a key must be a vector of the index's width")
         return vector
 
-    def add(self, name: str, key: np.ndarray) -> None:
+    def add(self, name: str, key: Any) -> None:
         """Give a name its key, which it keeps."""
         self._count = self._do(self._kernel.keys_add, name.encode(), self._vector(key))
 
-    def nearest(self, query: np.ndarray, count: int) -> tuple[str, ...]:
+    def nearest(self, query: Any, count: int) -> tuple[str, ...]:
         """The names whose keys are nearest a query, nearest first."""
         return _texts(self._do(self._kernel.keys_nearest, self._vector(query), count))
 
-    def _shortlist(self, library: BlockLibrary, key: np.ndarray, near: int, read: int) -> tuple[str, ...]:
+    def _shortlist(self, library: BlockLibrary, key: Any, near: int, read: int) -> tuple[str, ...]:
         return _texts(self._do(partial(self._kernel.shelf_shortlist, library._shelf), self._vector(key), near, read))
 
 

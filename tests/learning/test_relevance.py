@@ -289,7 +289,7 @@ def test_replay_histories_isolates_each_learner(shared: bool, width: int, steps:
         observations = [queries[index]] * 5 if shared else queries[index]
         expected = [reference.votes(tuple(row.tolist()), action)
                     for row, action in zip(observations, asked[index].tolist(), strict=True)]
-        np.testing.assert_allclose(actual[index], expected, rtol=1e-13)
+        np.testing.assert_allclose(actual.tolist()[index], expected, rtol=1e-13)
 
 
 def test_replay_histories_checks_actions_even_without_components() -> None:

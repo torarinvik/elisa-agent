@@ -103,7 +103,7 @@ def log_probabilities_f32() -> Checked:
 
 
 def _grouped(*, logarithmic: bool, single: bool = False) -> Checked:
-    """Include column selection, output allocation and tensor conversion."""
+    """Include column selection, output allocation and the reading of a tensor."""
     import torch
 
     from nca.ladder import Rung
@@ -123,7 +123,7 @@ def _grouped(*, logarithmic: bool, single: bool = False) -> Checked:
             expected = expected.astype(np.float32)
     rung = Rung(None)
     predict = rung.log_distribution if logarithmic else rung.distribution
-    latest: torch.Tensor | None = None
+    latest: memoryview | None = None
 
     def run() -> int:
         nonlocal latest
@@ -132,6 +132,6 @@ def _grouped(*, logarithmic: bool, single: bool = False) -> Checked:
 
     def check() -> None:
         assert latest is not None
-        np.testing.assert_allclose(latest.numpy(), expected, rtol=1e-12, atol=1e-14)
+        np.testing.assert_allclose(np.asarray(latest), expected, rtol=1e-12, atol=1e-14)
 
     return run, check

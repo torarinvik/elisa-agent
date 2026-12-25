@@ -10,9 +10,8 @@
 8 54 src/nca/choosing/__init__.py
 1 13 src/nca/choosing/native.py
 3 19 src/nca/compile.py
-2 15 src/nca/cost.py
-4 19 src/nca/decoding/__init__.py
-5 25 src/nca/decoding/cursors.py
+4 18 src/nca/decoding/__init__.py
+2 15 src/nca/decoding/cursors.py
 14 144 src/nca/episodes.py
 13 44 src/nca/evidence/__init__.py
 17 75 src/nca/evidence/alternatives.py
@@ -32,9 +31,8 @@
 5 29 src/nca/kernel.py
 12 34 src/nca/ladder/__init__.py
 3 9 src/nca/ladder/attestations.py
-3 8 src/nca/ladder/budgets.py
 10 46 src/nca/ladder/engine.py
-10 45 src/nca/ladder/rungs.py
+10 27 src/nca/ladder/rungs.py
 4 25 src/nca/learning/amending.py
 7 34 src/nca/learning/anchors.py
 13 38 src/nca/learning/apprentice.py
@@ -56,7 +54,7 @@
 16 88 src/nca/learning/projections.py
 15 83 src/nca/learning/regional.py
 1 8 src/nca/learning/relations.py
-26 83 src/nca/learning/relevance.py
+25 80 src/nca/learning/relevance.py
 9 84 src/nca/learning/retention/acquisition_objects.py
 2 2 src/nca/learning/retention/export_objects.py
 4 22 src/nca/learning/retention/numeric_objects.py
@@ -99,11 +97,11 @@
 2 4 src/nca/planner/terms.py
 6 40 src/nca/planner/wanting.py
 5 28 src/nca/prefix/__init__.py
-11 29 src/nca/prefix/vocabulary.py
-3 17 src/nca/priors/__init__.py
-4 35 src/nca/priors/decoding.py
-2 38 src/nca/priors/selection.py
-6 29 src/nca/priors/symbols.py
+8 16 src/nca/prefix/vocabulary.py
+3 16 src/nca/priors/__init__.py
+4 29 src/nca/priors/decoding.py
+2 37 src/nca/priors/selection.py
+6 20 src/nca/priors/symbols.py
 5 31 src/nca/registration.py
 13 38 src/nca/retention/__init__.py
 3 21 src/nca/retention/acquisition.py
@@ -128,7 +126,6 @@
 2 21 src/nca/runtime/process.py
 6 60 src/nca/runtime/slots.py
 28 135 src/nca/selective.py
-1 5 src/nca/shares.py
 3 10 src/nca/testing.py
 2 21 src/nca/thinking.py
 1 11 src/nca/workspace.py

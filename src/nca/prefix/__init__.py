@@ -20,13 +20,11 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any
 
-import numpy as np
-import torch
-
 from nca.abi import Manifest
+from nca.buffers import doubles, flat, room, wholes
 from nca.decoding import parse
 from nca.held import Held
-from nca.ladder import Decision, _lower_values
+from nca.ladder import Decision, _lower_values, logarithms
 from nca.ladder.engine import _above
 from nca.priors import ArityPrior, _kernel, _native_refusal
 
@@ -157,12 +155,12 @@ class PrefixEvaluator(Held, decided=("corrected", "symbols")):
             return _kernel().open_weighed_evaluation(self.vocabulary.class_arities, *prior._tables(), selective)
         return _kernel().open_evaluation(self.vocabulary.class_arities, decode, detection, selective, slack)
 
-    def _scores(self, readings: Sequence[Sequence[float]]) -> tuple[np.ndarray, np.ndarray]:
+    def _scores(self, readings: Sequence[Sequence[float]]) -> tuple[memoryview, memoryview]:
         """The readings as the kernel takes them, and the weights that rank their classes, if any do."""
-        scores, ranks = np.asarray(readings, dtype=np.float64), _ranks(readings)
+        scores, ranks = doubles(readings), _ranks(readings)
         if scores.shape != (len(readings), len(self.vocabulary.symbols)) or (ranks is not None and ranks.shape != scores.shape):
             raise ValueError("each reading needs one weight for each symbol")
-        return np.ascontiguousarray(scores).reshape(-1), np.empty(0) if ranks is None else ranks.reshape(-1)
+        return flat(scores), room("d", 0) if ranks is None else flat(ranks)
 
     def symbols(self, readings: Sequence[Sequence[float]],
                 state: CorrectionState | None = None, *,
@@ -196,7 +194,7 @@ class PrefixEvaluator(Held, decided=("corrected", "symbols")):
 
         def account(readings: Sequence[Sequence[float]],
                     risk: Callable[[int, Decision], float],
-                    distribution: Callable[[int, Decision], torch.Tensor],
+                    distribution: Callable[[int, Decision], Any],
                     ) -> dict[int, float] | None:
             return self.certificate(readings, risk, distribution, state)
 
@@ -215,7 +213,7 @@ class PrefixEvaluator(Held, decided=("corrected", "symbols")):
 
     def certificate(self, readings: Sequence[Sequence[float]],
                     risk: Callable[[int, Decision], float],
-                    distribution: Callable[[int, Decision], torch.Tensor],
+                    distribution: Callable[[int, Decision], Any],
                     state: CorrectionState | None = None,
                     ) -> dict[int, float] | None:
         """What each symbol is charged of the bound on the value's error, or ``None`` if the readings
@@ -227,7 +225,7 @@ class PrefixEvaluator(Held, decided=("corrected", "symbols")):
         evaluation = state.evaluation(self, prior)
         state.heed(getattr(distribution, "source", distribution), getattr(risk, "source", risk))
         host = (*_chances(distribution, self.vocabulary.decision), self._risk(risk, _above), self._rests_on)
-        charges = np.empty(len(readings))
+        charges = room("d", len(readings))
         with _refusals():
             found = _kernel().evaluation_account(evaluation, *self._scores(readings), host, charges)
         return dict(enumerate(charges.tolist())) if found else None
@@ -238,18 +236,18 @@ class PrefixEvaluator(Held, decided=("corrected", "symbols")):
         evaluation = _kernel().open_evaluation(self.vocabulary.class_arities, *self.settings)
         host = None, None, self._risk(risk, lambda value: _lower_values([value])[0])
         with _refusals():
-            return float(_kernel().evaluation_floor(evaluation, np.fromiter(fixed, dtype=np.int64, count=len(fixed)), host))
+            return float(_kernel().evaluation_floor(evaluation, wholes(tuple(fixed)), host))
 
 
-def _chances(distribution: Callable[[int, Decision], torch.Tensor],
+def _chances(distribution: Callable[[int, Decision], Any],
              decision: Decision) -> tuple[Callable[[int, int], int], Callable[[int, int], tuple[float, ...]]]:
     """Each position's revision, -1 where there is none, and the logarithms of its arities' chances."""
     revision, log = getattr(distribution, "revision", None), getattr(distribution, "log", None)
 
     def chances(position: int, _: int) -> tuple[float, ...]:
         if log is not None:
-            return tuple(torch.as_tensor(log(position, decision)).double().tolist())
-        return tuple(torch.as_tensor(distribution(position, decision)).double().log().tolist())
+            return tuple(flat(doubles(log(position, decision))).tolist())
+        return tuple(logarithms(distribution(position, decision)).tolist())
 
     return (lambda position, _: -1 if revision is None else revision(position)), chances
 

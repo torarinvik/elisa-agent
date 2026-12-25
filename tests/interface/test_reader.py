@@ -6,6 +6,7 @@ import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -28,7 +29,8 @@ def library(agent_library: Path) -> ctypes.CDLL:
     return ctypes.CDLL(str(agent_library / f"libelisa_agent.{'dylib' if sys.platform == 'darwin' else 'so'}"))
 
 
-def view(values: np.ndarray) -> tuple[ctypes.c_void_p, Handle]:
+def view(values: Any) -> tuple[ctypes.c_void_p, Handle]:
+    values = np.asarray(values)
     assert values.flags.c_contiguous and values.dtype in (np.float64, np.int64)
     return values.ctypes.data_as(ctypes.c_void_p), Handle(values.size)  # This pointer keeps the array alive.
 

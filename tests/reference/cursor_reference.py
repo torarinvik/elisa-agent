@@ -19,6 +19,7 @@ class SplitReference(Split):
     positions recomputed."""
 
     def _open(self) -> None:
+        self.low, self.high, self.log_probs = map(np.asarray, (self.low, self.high, self.log_probs))
         m = len(self.log_probs)
         # Each row stores only its admitted states, relative to its lower bound.
         lengths = np.maximum(0, self.high - self.low + 1)
@@ -165,7 +166,8 @@ class CertifiedSplitReference(CertifiedSplit, decided=("normalizer", "result")):
     log_upper: float | None = None
 
     def _open(self) -> None:
-        self._validate(self.log_probs)
+        self.log_probs = np.asarray(self.log_probs)
+        self._validate(memoryview(np.ascontiguousarray(self.log_probs)))
         self.reference = np.argmax(self.log_probs, axis=1)
         self.centre = tuple(accumulate((int(self.alphabet[j]) - 1 for j in self.reference), initial=1))
         self.arity_bound = int(max(self.alphabet))
@@ -248,7 +250,7 @@ class CertifiedSplitReference(CertifiedSplit, decided=("normalizer", "result")):
         row = np.asarray(row, dtype=np.float64)
         if row.shape != (len(self.alphabet),):
             raise ValueError("row width must match the alphabet")
-        self._validate(row)
+        self._validate(memoryview(np.ascontiguousarray(row)))
         scores = self.split.climb(k, row)
         self.log_probs[k] = row
         self._tail_summary = None

@@ -126,6 +126,11 @@ Measurements, including negative results, are in the dated research diary.
     uv sync
     uv run pytest
 
+The package requires nothing but Python. NumPy and PyTorch, which `uv sync`
+installs as the group `comparison`, serve its tests and benchmarks alone.
+Numbers go in as any object that lends its memory, or as lists, and come out as
+`memoryview`s, which both read without a copy: see [`nca.buffers`](src/nca/buffers.py).
+
 The tests of native code need the installed Elisa compiler, `elisac-stage1` on
 `PATH`, Elisa Learn's sources, and the kernels that this builds. Without one of
 them they are skipped, and the end of the run says how many and why:
@@ -163,7 +168,7 @@ dependency and the build backend by hash. It is generated from `uv.lock`, and
 a test fails when the two differ. After changing a dependency, regenerate it:
 
     uv lock
-    uv export --frozen --no-dev --group build --no-emit-project -o requirements.lock
+    uv export --frozen --no-default-groups --group build --no-emit-project -o requirements.lock
 
 Named agents are kept under `~/.elisapkg/agent` and managed with `elisa-agent`:
 

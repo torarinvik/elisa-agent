@@ -15,10 +15,17 @@ def poisson_binomial_upper(probabilities: view[f64], complements: view[f64], obs
 def poisson_binomial_pmf(probabilities: view[f64], complements: view[f64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
     PoissonBinomial::mass(probabilities, complements) can[Memory.Allocate, Abort.Panic]
 
+def nonnegative(risks: view[f64]) -> bool:
+    all risk in risks where risk >= 0.0 and risk < 1.0 / 0.0
+
+# NaN where a risk is no finite nonnegative number.
 def pair_risk_upper(risks: view[f64]) -> f64:
+    return 0.0 / 0.0 if not nonnegative(risks)
     ProbabilityBound::pair_sum_above(risks)
 
+# NaN where a risk is no finite nonnegative number.
 def pair_gap_sum(risks: view[f64], gap: i64) -> f64:
+    return 0.0 / 0.0 if not nonnegative(risks)
     ProbabilityBound::separated_pair_sum(risks, gap)
 
 def binomial_cdf_upper(k: i64, n: i64, rate: f64) -> f64:

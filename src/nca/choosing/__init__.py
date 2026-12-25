@@ -32,11 +32,10 @@ import math
 from array import array
 from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, replace
-from typing import Final, Protocol, runtime_checkable
-
-import numpy as np
+from typing import Any, Final, Protocol, runtime_checkable
 
 from nca.abi import Message, Request
+from nca.buffers import doubles, finite
 from nca.choosing.native import NativeChooser as NativeChooser
 from nca.exploring.allowance import Exploring, Taken
 from nca.exploring.worth import Offer, kernel
@@ -70,7 +69,7 @@ class Keys(Held, settled=("sharpness",)):
     expert without a key has the chance of one that points the other way.
     """
 
-    def __init__(self, describe: Callable[[WorkingMemory], np.ndarray], *, sharpness: float = 14.0) -> None:
+    def __init__(self, describe: Callable[[WorkingMemory], Any], *, sharpness: float = 14.0) -> None:
         if not (math.isfinite(sharpness) and sharpness > 0):
             raise ValueError("the sharpness of keys must be positive")
         self.describe = describe
@@ -85,7 +84,7 @@ class Keys(Held, settled=("sharpness",)):
     def __contains__(self, name: object) -> bool:
         return name in self._experts
 
-    def add(self, name: str, key: np.ndarray) -> None:
+    def add(self, name: str, key: Any) -> None:
         """Give an expert a key, which it keeps."""
         number = self._experts.get(name, len(self._experts))
         try:
@@ -104,9 +103,9 @@ class Keys(Held, settled=("sharpness",)):
             raise ValueError("a description must be as wide as the keys") from None
 
 
-def _vector(values: np.ndarray) -> np.ndarray:
-    vector = np.ascontiguousarray(values, np.float64)
-    if np.ndim(values) != 1 or not len(vector) or not np.isfinite(vector).all():
+def _vector(values: Any) -> memoryview:
+    vector = doubles(values)
+    if vector.ndim != 1 or not len(vector) or not finite(vector):
         raise ValueError("a key or a description must be a vector of finite numbers")
     return vector
 
@@ -172,7 +171,7 @@ class Chooser:
         self._kernel = kernel()
         self._pay = self._kernel.open_pay()  # what a step that put something out was paid, of late
 
-    def install(self, name: str, expert: Concept | Router, key: np.ndarray | None = None) -> None:
+    def install(self, name: str, expert: Concept | Router, key: Any | None = None) -> None:
         """Give a new expert its place among these (§86.4): it is offered from now on and, where the ordering
         takes keys and one is given, asked first in situations like its key."""
         if name in self.experts:
