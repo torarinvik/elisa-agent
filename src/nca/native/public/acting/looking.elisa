@@ -2,6 +2,9 @@
 Looking where it matters (THEORY §89.1). A belief weighs worlds, and each action is worth something in each world. A look
 shows an outcome with a chance that depends on the world. It is worth what acting after it adds over acting now, over as
 many choices as it serves, less its price.
+
+    look: usize? = try Looking::chosen(belief[:], worths[:], looks[:], 1)
+    belief <- try Looking::after(belief[:], shown[:])
 """
 include "estimation/exact_sum.elisa"
 
@@ -56,7 +59,7 @@ module Looking:
             terms: darray[f64] = [belief[world] * worths[act * belief.len + world] for world in 0..<belief.len]
             ExactSum::of(terms[:])
 
-        # The first action of greatest worth, and what it is worth.
+        # The first action of greatest worth, and what it is worth. `worths` has a row over the worlds for each action.
         def best(belief: view[f64], worths: view[f64]) -> (act: i64, worth: f64) error[LookingError] can[Memory.Allocate, Abort.Panic]:
             raise LookingError.Shape if not fits(belief, worths)
             for act in 1..<worths.len / belief.len |best: i64 = 0, most: f64 = worth(belief, worths, 0)| -> (best, most):
@@ -79,26 +82,20 @@ module Looking:
                     gains.push(chance * ((try worth_after(shown[:], chance, worths)) - now.worth)) if chance != 0.0
             opportunities.f64() * ExactSum::of(gains[:]) - look.price
 
-        # The first look that adds most to acting for its price, or -1 where none adds more than it costs. The rows of
-        # chances of the looks follow one another.
-        def chosen(belief: view[f64], worths: view[f64], chances: view[f64], outcomes: view[i64], prices: view[f64], opportunities: i64) -> i64 error[LookingError] can[Memory.Allocate, Abort.Panic]:
-            raise LookingError.Shape if outcomes.len != prices.len
-            raise LookingError.Shape if belief.len == 0
-            for place, count in outcomes.enumerate() |best: i64 = -1, most: f64 = 0.0, start: usize = 0| -> best:
-                raise LookingError.Shape if count < 0 or count.usize() > (chances.len - start) / belief.len
-                found: f64 = |start|
-                    first: usize = start
-                    start <- start + belief.len * count.usize()
-                    try gain(belief, worths, WorldLook{chances: chances[first:start], outcomes: count.usize(), price: prices[place]}, opportunities)
+        # The first look that adds most to acting for its price, or none where none adds more than it costs.
+        def chosen(belief: view[f64], worths: view[f64], looks: view[WorldLook], opportunities: i64) -> usize? error[LookingError] can[Memory.Allocate, Abort.Panic]:
+            for place, look in looks.enumerate() |best: usize? = null, most: f64 = 0.0| -> best:
+                found: f64 = try gain(belief, worths, look, opportunities)
                 if found > most:
-                    best <- place.i64()
+                    best <- place
                     most <- found
 
-        # Writes the belief once a look has shown an outcome.
-        def after(belief: view[f64], chances: view[f64], output: mutable view[f64]) -> void error[LookingError] can[Memory.Allocate, Abort.Panic]:
-            raise LookingError.Shape if chances.len != belief.len or output.len != belief.len
-            output[0:belief.len] <-
-                [belief_value * chance for belief_value, chance in belief.zip(chances[0:belief.len])]
-            total: f64 = ExactSum::of(output)
-            raise LookingError.Impossible if not (total > 0.0)
-            output[0:belief.len] /= total
+        # The belief once a look has shown an outcome, from the chance of the outcome in each world.
+        def after(belief: view[f64], chances: view[f64]) -> darray[f64] error[LookingError] can[Memory.Allocate, Abort.Panic]:
+            raise LookingError.Shape if chances.len != belief.len
+            shown: mutable darray[f64] = [weight * chance for weight, chance in belief.zip(chances)]
+            _ = |shown|
+                total: f64 = ExactSum::of(shown[:])
+                raise LookingError.Impossible if not (total > 0.0)
+                shown[:] /= total
+            shown

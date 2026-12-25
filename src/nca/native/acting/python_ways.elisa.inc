@@ -2,7 +2,7 @@
 A Python caller's predictions: functions that predict a state, know the goal and give a state's key, the exception of an
 unknown prediction, the actions, and the number of each key met with the keys and a state of each by number.
 """
-include "./followed_ways.elisa.inc"
+include "../public/acting/followed_ways.elisa"
 include "./python_numbers.elisa.inc"
 
 extern PyErr_ExceptionMatches(kind: py::Object) -> i32
@@ -74,15 +74,14 @@ module WayLabels:
             raise NumberingError.Raised if number == null and PyErr_Occurred() != null
             PyLong_AsLongLong(get number else return -1)
 
-        def predicted(asked: WayObjects, state: i64, act: i64, leads: mutable view[i64]) -> i64 error[NumberingError] can[Abort.Panic]:
+        def predicted(asked: WayObjects, state: i64, act: i64) -> Prediction error[NumberingError] can[Abort.Panic]:
             reached: py::Object =
                 found: py::Object? = try successor(asked, state, act)
-                get found else return Ways::Unknown
+                get found else return Prediction.Unknown
             defer block:
                 Py_DecRef(reached)
-            return Ways::Arrives if try arrives(asked, reached)
-            leads[0] <- try entered(asked, reached)
-            Ways::Goes
+            return Prediction.Arrives if try arrives(asked, reached)
+            Prediction.Goes(try entered(asked, reached))
 
         # Numbers the keys of waypoints, whose states are not known yet, and gives the numbers and the estimates.
         def waypoints(asked: WayObjects, given: py::Object) -> (numbers: darray[i64], estimates: darray[f64]) error[NumberingError] can[Memory.Allocate, Abort.Panic]:

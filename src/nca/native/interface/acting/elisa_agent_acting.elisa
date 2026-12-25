@@ -44,9 +44,9 @@ greatest total. `price` is the price of a unit of shortfall above which the tota
 an action keeps every floor.
 """
 include "std:elisacore_runtime_prelude.elisa"
-include "../../acting/watching.elisa.inc"
-include "../../acting/choices.elisa.inc"
-include "../../acting/floors.elisa.inc"
+include "../../public/acting/watching.elisa"
+include "../../public/acting/meaningful_choices.elisa"
+include "../../public/acting/floors.elisa"
 include "../handles.elisa.inc"
 
 struct ElisaAgentActingCaller layout(c):
@@ -60,14 +60,51 @@ module ActingInterface:
         const Shape: i32 = 20
         const Small: i32 = 87
 
-        handler static CalledWorld(caller: ElisaAgentActingCaller) for ActingCaller:
-            def outcomes(state: i64, action: i64, targets: mutable view[i64], chances: mutable view[f64]) -> i64:
+        const FirstRoom: usize = 64
+        const MostOutcomes: i64 = 1099511627776
+
+        # Where a move leads, in the room that there is, and how many states that are.
+        def told(caller: ElisaAgentActingCaller, state: i64, action: i64, targets: mutable view[i64], chances: mutable view[f64]) -> i64 error[ActingError] can[Abort.Panic]:
+            count: i64 =
                 entry: void& = caller.outcomes.cast[void&] can Unsafe.PointerCast
                 entry.call_as[fn(uintptr, i64, i64, mutable i64&, mutable f64&, usize) -> i64](caller.context, state, action, &targets[0], &chances[0], targets.len) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+            raise ActingError.Stopped if count < 0
+            raise ActingError.Malformed if count > MostOutcomes
+            count
 
-            def worth(goal: i64, state: i64, said: mutable view[f64]) -> bool:
-                entry: void& = caller.worth.cast[void&] can Unsafe.PointerCast
-                entry.call_as[fn(uintptr, i64, i64, mutable f64&) -> i32](caller.context, goal, state, &said[0]) == 0 can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+        # Asks again with room for the states if they did not fit.
+        def called(caller: ElisaAgentActingCaller, state: i64, action: i64, room: usize) -> darray[PossibleOutcome] error[ActingError] can[Memory.Allocate, Abort.Panic]:
+            targets: mutable darray[i64] = [0 for _ in 0..<room]
+            chances: mutable darray[f64] = [0.0 for _ in 0..<room]
+            count: usize = (try told(caller, state, action, targets[:], chances[:])).usize()
+            if count > room:
+                raise ActingError.Malformed if room > FirstRoom
+                return try called(caller, state, action, 2 * count)
+            [PossibleOutcome{state: target, chance: chance} for target, chance in targets[0:count].zip(chances[0:count])]
+
+        def worth_of(caller: ElisaAgentActingCaller, goal: i64, state: i64) -> f64 error[ActingError] can[Abort.Panic]:
+            said: mutable f64[1] = [0.0]
+            _ = |said|
+                answer: i32 = |said|
+                    entry: void& = caller.worth.cast[void&] can Unsafe.PointerCast
+                    entry.call_as[fn(uintptr, i64, i64, mutable f64&) -> i32](caller.context, goal, state, &said[0]) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+                raise ActingError.Stopped if answer != 0
+            said[0]
+
+        handler static CalledWorld(caller: ElisaAgentActingCaller) for ActingWorld:
+            def outcomes(state: i64, action: i64) -> darray[PossibleOutcome] error[ActingError]:
+                try called(caller, state, action, FirstRoom)
+
+            def worth(goal: i64, state: i64) -> f64 error[ActingError]:
+                try worth_of(caller, goal, state)
+
+        # The caller knows a move of a world by the world's number times one more than there are moves, plus the move's.
+        handler static CalledWorlds(caller: ElisaAgentActingCaller, moves: i64) for EntityWorlds:
+            def outcomes(world: PossibleWorld, state: i64, action: i64?) -> darray[PossibleOutcome] error[ActingError]:
+                try called(caller, state, world.i64() * (moves + 1) + (get action else moves), FirstRoom)
+
+            def worth(goal: i64, state: i64) -> f64 error[ActingError]:
+                try worth_of(caller, goal, state)
 
         def status(reason: ActingError) -> i32:
             match reason:
@@ -75,14 +112,21 @@ module ActingInterface:
                 ActingError.Stopped: 281
                 ActingError.Unbounded: 282
                 ActingError.Impossible: 283
+                ActingError.Exceeded: 91
 
         def complete(caller: ElisaAgentActingCaller&) -> bool:
             caller.outcomes != 0 and caller.worth != 0
 
         def reach(caller: ElisaAgentActingCaller&, moves: i64, start: i64, steps: i64) -> darray[i64] error[ActingError] can[Memory.Allocate, Abort.Panic]:
-            rows: mutable AskedRows = try AskedWorlds::empty(0, moves)
-            can ActingCaller with CalledWorld(caller[0]):
+            rows: mutable AskedRows = try AskedWorlds::empty(moves)
+            can ActingWorld with CalledWorld(caller[0]):
                 return try AskedWorlds::reached(&rows, start, steps)
+
+        # Chances for the caller, who gives room for exactly these.
+        def given(found: view[f64], output: mutable view[f64]) -> i32 can[Abort.Panic]:
+            return status(ActingError.Malformed) if output.len != found.len
+            output[:] <- found
+            Success
 
         def copied(states: view[i64], output: mutable view[i64], count: mutable view[usize]) -> i32 can[Abort.Panic]:
             count[0] <- states.len
@@ -103,7 +147,7 @@ module ActingInterface:
         def best_worth(handle: uintptr, caller: ElisaAgentActingCaller&, goal: i64, state: i64, left: i64, worth: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if handle == 0 or worth.len != 1 or not complete(caller)
             kept: mutable KeptProspects& = Handles::at[KeptProspects](handle)
-            can ActingCaller with CalledWorld(caller[0]):
+            can ActingWorld with CalledWorld(caller[0]):
                 worth[0] <- catch Prospecting::worth(&kept.ahead, goal, state, left):
                     found: found
                     error reason: return status(reason)
@@ -112,7 +156,7 @@ module ActingInterface:
         def best_move(handle: uintptr, caller: ElisaAgentActingCaller&, goal: i64, state: i64, left: i64, action: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if handle == 0 or action.len != 1 or not complete(caller)
             kept: mutable KeptProspects& = Handles::at[KeptProspects](handle)
-            can ActingCaller with CalledWorld(caller[0]):
+            can ActingWorld with CalledWorld(caller[0]):
                 action[0] <- catch Prospecting::chosen(&kept.ahead, goal, state, left):
                     found: found
                     error reason: return status(reason)
@@ -129,36 +173,36 @@ module ActingInterface:
 
         def afresh(handle: uintptr, weights: view[f64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
             return Shape if handle == 0
-            catch Watchers::afresh(Handles::at[WatchedGoals](handle), weights):
+            given: view[f64]? = weights if weights.len > 0 else null
+            catch Watchers::afresh(Handles::at[WatchedGoals](handle), given):
                 _: Success
                 error reason: status(reason)
 
         def seen(handle: uintptr, caller: ElisaAgentActingCaller&, state: i64, action: i64, left: i64) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if handle == 0 or not complete(caller)
-            can ActingCaller with CalledWorld(caller[0]):
+            can ActingWorld with CalledWorld(caller[0]):
                 catch Watchers::seen(Handles::at[WatchedGoals](handle), state, action, left):
                     _: Success
                     error reason: status(reason)
 
         def chances(handle: uintptr, caller: ElisaAgentActingCaller&, goal: i64, state: i64, left: i64, chances: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if handle == 0 or not complete(caller)
-            can ActingCaller with CalledWorld(caller[0]):
-                catch Watchers::chances(Handles::at[WatchedGoals](handle), goal, state, left, chances):
-                    _: Success
+            can ActingWorld with CalledWorld(caller[0]):
+                catch Watchers::chances(Handles::at[WatchedGoals](handle), goal, state, left):
+                    found: given(found[:], chances)
                     error reason: status(reason)
 
         def expected(handle: uintptr, caller: ElisaAgentActingCaller&, state: i64, left: i64, chances: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if handle == 0 or not complete(caller)
-            can ActingCaller with CalledWorld(caller[0]):
-                catch Watchers::expected(Handles::at[WatchedGoals](handle), state, left, chances):
-                    _: Success
+            can ActingWorld with CalledWorld(caller[0]):
+                catch Watchers::expected(Handles::at[WatchedGoals](handle), state, left):
+                    found: given(found[:], chances)
                     error reason: status(reason)
 
         def weights(handle: uintptr, weights: mutable view[f64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
             return Shape if handle == 0
-            catch Watchers::weights(Handles::at[WatchedGoals](handle), weights):
-                _: Success
-                error reason: status(reason)
+            found: darray[f64] = Watchers::weights(Handles::at[WatchedGoals](handle))
+            given(found[:], weights)
 
         def reached(caller: ElisaAgentActingCaller&, moves: i64, start: i64, steps: i64, states: mutable view[i64], count: mutable view[usize]) -> i32 can[Memory.Allocate, Abort.Panic]:
             return Shape if caller.outcomes == 0 or count.len != 1
@@ -168,18 +212,18 @@ module ActingInterface:
 
         def choice_parts(caller: ElisaAgentActingCaller&, weights: view[f64], moves: i64, start: i64, steps: i64, parts: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic]:
             return Shape if parts.len != 6 or not complete(caller)
-            can ActingCaller with CalledWorld(caller[0]):
-                catch Choices::measure(ChoiceQuestion{start: start, steps: steps, moves: moves, default_action: moves}, weights, parts):
-                    _: Success
-                    error reason: status(reason)
+            can EntityWorlds with CalledWorlds(caller[0], moves):
+                found: ChoiceParts = catch MeaningfulChoices::measured(ChoiceQuestion{start: start, steps: steps, moves: moves}, weights):
+                    choice: choice
+                    error reason: return status(reason)
+                parts[0:6] <- [found.reached, found.best, found.secured, found.understood, found.free, found.default]
+            Success
 
         def weigh_floors(levels: view[f64], floors: view[f64], slack: f64, totals: mutable view[f64], shortfalls: mutable view[f64], best: mutable view[usize], price: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic]:
-            return Shape if totals.len == 0 or shortfalls.len != totals.len or levels.len != totals.len * floors.len or best.len != 1 or price.len != 1
-            for place in 0..<totals.len |totals, shortfalls|:
-                row: view[f64] = levels[place * floors.len:(place + 1) * floors.len]
-                totals[place] <- ExactSum::of(row)
-                shortfalls[place] <- Floors::shortfall(row, floors, slack)
-            actions: FlooredActions = FlooredActions{totals: totals.clone(), shortfalls: shortfalls.clone()}
+            return Shape if totals.len == 0 or floors.len == 0 or shortfalls.len != totals.len or levels.len != totals.len * floors.len or best.len != 1 or price.len != 1
+            actions: FlooredActions = Floors::weighed(levels, floors, slack)
+            totals[:] <- actions.totals
+            shortfalls[:] <- actions.shortfalls
             best[0] <- Floors::chosen(&actions)
             price[0] <- Floors::least_price(&actions)
             Success

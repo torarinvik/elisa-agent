@@ -1,8 +1,11 @@
 """
 What is kept of ways (THEORY §89.4): a way that is followed while the states met are those it was planned through, and the
 states that ways to earlier goals passed, counted with the steps that those ways still had to go.
+
+    can Predictions with Maze():
+        step: FollowedStep? = try FollowedWays::next(&followed, state, 4, WayLimits{})
 """
-include "./ways.elisa.inc"
+include "./ways.elisa"
 
 struct FollowedWay:
     memory: owned region
@@ -10,6 +13,11 @@ struct FollowedWay:
     acts: mutable darray[i64] @memory
     # The step expected next.
     next: mutable usize
+
+# The action for a state, and whether a new search was needed for it.
+struct FollowedStep:
+    act: i64
+    searched: bool
 
 struct WaypointCounts:
     memory: owned region
@@ -43,6 +51,15 @@ module FollowedWays:
             return true if followed.next < followed.states.count and followed.states[followed.next] == state
             invalidate(followed)
             false
+
+        # The action for a state that is not the goal, from the way that is followed or else from a new search. None where
+        # the predictions have no way.
+        def next(followed: mutable FollowedWay&, state: i64, actions: i64, limits: WayLimits) -> FollowedStep? error[WayError] can[Predictions, Memory.Allocate, Abort.Panic]:
+            held: bool = matched(followed, state)
+            if not held:
+                way: FoundWay = get (try Ways::shortest(state, actions, limits)) else return null
+                follow(followed, &way)
+            FollowedStep{act: followed.acts[followed.next], searched: not held}
 
 module Waypoints:
     public:

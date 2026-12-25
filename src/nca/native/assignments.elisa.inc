@@ -1,5 +1,3 @@
-const MAX_BUCKET_CELLS: i64 = 9223372036854775807 / 8
-
 error BucketError:
     InvalidRange
     InvalidKey
@@ -13,6 +11,9 @@ module StableBuckets:
             bins[key] <- bins[key] + 1
 
     public:
+        # Offsets and permutations store i64 cells.
+        const MostCells: i64 = 9223372036854775807 / 8
+
         # Counts partition an existing sequence. Each cell becomes the
         # next free index in its run, including empty runs.
         @inline(always)
@@ -23,8 +24,7 @@ module StableBuckets:
                 cursor += count
 
         def order(keys: view[i64], maximum: i64) -> darray[i64] error[BucketError] can[Memory.Allocate, Abort.Panic]:
-            # Both the offsets and the permutation store i64 cells.
-            raise BucketError.InvalidRange if maximum < 0 or maximum >= MAX_BUCKET_CELLS or keys.len > MAX_BUCKET_CELLS
+            raise BucketError.InvalidRange if maximum < 0 or maximum >= MostCells or keys.len > MostCells
             offsets: mutable darray[i64] =
                 counts: mutable darray[i64] =
                     for load in keys |bins: mutable darray[i64] = [0 for _ in 0..<(maximum + 1)]| -> bins:
@@ -52,14 +52,14 @@ module Assignments:
             return [] if size >= 63
             if size == 1:
                 return [] if arity > limit
-                raise BucketError.InvalidRange if arity > MAX_BUCKET_CELLS
+                raise BucketError.InvalidRange if arity > StableBuckets::MostCells
                 return [code for code in 0..<arity]
             peaks: darray[i64] =
                 total: i64 =
                     for _ in 0..<size |value: mutable i64 = 1| -> value:
                         return [] if value > limit / arity
                         value <- value * arity
-                raise BucketError.InvalidRange if total > MAX_BUCKET_CELLS
+                raise BucketError.InvalidRange if total > StableBuckets::MostCells
                 # Stamp counters by code to avoid clearing arity cells per
                 # assignment. At least two digits imply arity² <= total.
                 for code in 0..<total |loads: mutable darray[Load] = [Load{code: -1, count: 0} for _ in 0..<arity], peaks: mutable darray[i64] = [0 for _ in 0..<total]| -> peaks:

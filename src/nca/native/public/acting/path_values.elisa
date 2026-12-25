@@ -1,0 +1,171 @@
+"""
+What another values, learned from the paths it took (THEORY §92.2). A state is worth the sum of what it is worth under each of
+several goals, times how much the other cares for the goal. It is taken to prefer moves of more worth, for the sum over every
+state reached, but not to be certain of any. `learned` gives the cares under which the paths are likeliest, held near 0 by
+a bell curve of width `spread` around it.
+
+    can ActingWorld with Garden():
+        cares: darray[f64] = try PathValues::learned(paths[:], 3, terms)
+        ahead: ForeseenPath = try PathValues::foreseen(cares[:], state, 4, terms)
+
+Where the goals are known and only which of them the other has is in question, use `watching.elisa`.
+"""
+include "./acting_worlds.elisa"
+
+# A path of the other: the moves it took and the state it took each from, with the state after the last.
+struct SeenPath:
+    states: view[i64]
+    actions: view[i64]
+
+struct PathTerms:
+    moves: i64
+    spread: f64 = 10.0
+    # How far each of the rounds follows the slope.
+    rate: f64 = 0.1
+    rounds: i64 = 100
+
+struct PathLikelihood:
+    # The log of the chance of the moves taken.
+    log_chance: f64
+    # How that and the hold towards 0 change with each care.
+    slope: darray[f64]
+
+struct ForeseenPath:
+    # The chance of each move now.
+    chances: darray[f64]
+    # What the states ahead are expected to be worth under each goal, in all.
+    worths: darray[f64]
+
+module PathValues:
+    private:
+        # The world as far as it can be reached, as the search for cares reads it.
+        struct ReachedWorld:
+            rows: mutable AskedRows
+            # Whether a state is reached by a move, and by which layer it was last listed.
+            reached: mutable darray[bool]
+            marks: mutable darray[i64]
+
+        # The rows of moves, state by state, with what each state is worth under each goal.
+        struct WorldTable:
+            ends: mutable darray[i64]
+            targets: mutable darray[i64]
+            chances: mutable darray[f64]
+            worths: darray[f64]
+
+        def refusal(reason: PlanningError) -> ActingError:
+            match reason:
+                PlanningError.InvalidGraph: ActingError.Malformed
+                PlanningError.InvalidWorkspace: ActingError.Malformed
+                PlanningError.InvalidCost: ActingError.Unbounded
+                PlanningError.ResourceLimit: ActingError.Exceeded
+
+        def check(paths: view[SeenPath], moves: i64) -> void error[ActingError] can[Abort.Panic]:
+            for path in paths:
+                raise ActingError.Malformed if path.states.len != path.actions.len + 1
+                raise ActingError.Malformed if (any state in path.states where state < 0 or state > AskedWorlds::States) or (any action in path.actions where action < 0 or action >= moves)
+
+        def opened(moves: i64) -> ReachedWorld error[ActingError] can[Memory.Allocate]:
+            raise ActingError.Malformed if moves < 1
+            ReachedWorld{rows: try AskedWorlds::empty(moves), reached: [], marks: []}
+
+        def noted(world: mutable ReachedWorld&, state: i64) -> void can[Memory.Allocate]:
+            world.reached.extend([false for _ in world.reached.count.i64()..<(state + 1)])
+            world.marks.extend([-1 for _ in world.marks.count.i64()..<(state + 1)])
+
+        # Lists a state in a layer once.
+        def list(world: mutable ReachedWorld&, layer: mutable darray[i64]&, state: i64, depth: i64) -> void can[Memory.Allocate, Abort.Panic]:
+            requires state >= 0
+            noted(world, state)
+            return if world.marks[state] == depth
+            world.marks[state] <- depth
+            layer.push(state)
+
+        # Asks where every move leads from the states of a layer, and lists the states a step further.
+        def beyond(world: mutable ReachedWorld&, here: view[i64], depth: i64) -> darray[i64] error[ActingError] can[ActingWorld, Memory.Allocate, Abort.Panic]:
+            for state in here |world, further: darray[i64] = []| -> further:
+                for action in 0..<world.rows.moves |world, further|:
+                    row: i64 = try AskedWorlds::row(&world.rows, state, action)
+                    for edge in AskedWorlds::start(&world.rows, row)..<world.rows.ends[row] |world, further|:
+                        target: i64 = world.rows.targets[edge]
+                        list(world, &further, target, depth)
+                        world.reached[target] <- true
+
+        # The states of a layer with those that the paths have where as many steps are left. The longest path has none left
+        # after `longest` layers.
+        def with_paths(world: mutable ReachedWorld&, further: view[i64], paths: view[SeenPath], depth: usize, longest: usize) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            for path in paths |world, here: darray[i64] = further.clone()| -> here:
+                continue if path.actions.len + depth < longest
+                list(world, &here, path.states[path.actions.len + depth - longest], depth.i64())
+
+        # Asks for every state from which a move may still be made: those of the paths, and those that moves lead to from
+        # them with as many steps to go as are left there.
+        def explored(opened: ReachedWorld, paths: view[SeenPath]) -> ReachedWorld error[ActingError] can[ActingWorld, Memory.Allocate, Abort.Panic]:
+            longest: usize =
+                for path in paths |longest: usize = 0| -> longest:
+                    longest <- max(longest, path.actions.len)
+            for depth in 0..<longest |world: ReachedWorld = opened, further: darray[i64] = []| -> world:
+                further <- |world|
+                    here: darray[i64] = with_paths(&world, further[:], paths, depth, longest)
+                    try beyond(&world, here[:], depth.i64() + 1)
+
+        # The world that so many steps from a state lead through.
+        def explored_from(opened: ReachedWorld, state: i64, steps: i64) -> ReachedWorld error[ActingError] can[ActingWorld, Memory.Allocate, Abort.Panic]:
+            start: i64[1] = [state]
+            for depth in 0..<steps |world: ReachedWorld = opened, here: darray[i64] = start.clone()| -> world:
+                here <- try beyond(&world, here[:], depth + 1)
+
+        # What a state is worth is asked only where a move leads to it.
+        def worths_of(world: ReachedWorld&, states: i64, goals: i64) -> darray[f64] error[ActingError] can[ActingWorld, Memory.Allocate, Abort.Panic]:
+            for state in 0..<states |worths: darray[f64] = []| -> worths:
+                known: bool = state < world.reached.count.i64() and world.reached[state]
+                worths.extend([(try ActingWorld.worth(goal, state)) if known else 0.0 for goal in 0..<goals])
+
+        def table_of(world: ReachedWorld&, goals: i64) -> WorldTable error[ActingError] can[ActingWorld, Memory.Allocate, Abort.Panic]:
+            states: i64 = max(world.reached.count, 1).i64()
+            worths: darray[f64] = try worths_of(world, states, goals)
+            for cell in 0..<(states * world.rows.moves) |table: WorldTable = WorldTable{ends: [], targets: [], chances: [], worths: worths}| -> table:
+                _ = |table|
+                    row: i64 = world.rows.places[cell] if cell < world.rows.places.count.i64() else -1
+                    if row >= 0:
+                        first: i64 = AskedWorlds::start(&world.rows, row)
+                        table.targets.extend(world.rows.targets[first:world.rows.ends[row]])
+                        table.chances.extend(world.rows.chances[first:world.rows.ends[row]])
+                table.ends.push(table.targets.count.i64())
+
+        # The cares after so many rounds from given ones or, after none, what is known of the given ones.
+        def climbed(paths: view[SeenPath], cares: view[f64], terms: PathTerms, rounds: i64) -> darray[f64] error[ActingError] can[ActingWorld, Memory.Allocate, Abort.Panic]:
+            try check(paths, terms.moves)
+            table: WorldTable =
+                world: ReachedWorld = try explored((try opened(terms.moves)), paths)
+                try table_of(&world, cares.len.i64())
+            taken, ends =
+                for path in paths |taken: darray[i64] = [], ends: darray[i64] = []| -> (taken, ends):
+                    taken.extend([path.states[place] * terms.moves + action for place, action in path.actions.enumerate()])
+                    ends.push(taken.count.i64())
+            catch Inverse::paths(terms.moves, table.ends[:], table.targets[:], table.chances[:], table.worths[:], taken[:], ends[:], cares, terms.spread, terms.rate, rounds):
+                found: found
+                error reason: raise refusal(reason)
+
+    public:
+        # How much the other cares for each of so many goals.
+        def learned(paths: view[SeenPath], goals: i64, terms: PathTerms) -> darray[f64] error[ActingError] can[ActingWorld, Memory.Allocate, Abort.Panic]:
+            raise ActingError.Malformed if paths.len == 0 or goals < 1 or goals > AskedWorlds::States or terms.rounds < 1
+            cares: darray[f64] = [0.0 for _ in 0..<goals]
+            try climbed(paths, cares[:], terms, terms.rounds)
+
+        # How likely paths are for another of given cares.
+        def judged(paths: view[SeenPath], cares: view[f64], terms: PathTerms) -> PathLikelihood error[ActingError] can[ActingWorld, Memory.Allocate, Abort.Panic]:
+            raise ActingError.Malformed if paths.len == 0 or cares.len == 0
+            found: darray[f64] = try climbed(paths, cares, terms, 0)
+            PathLikelihood{log_chance: found[0], slope: found[1:1 + cares.len].clone()}
+
+        # What another of given cares does next from a state with some steps to go, at least one, and what lies ahead of it.
+        def foreseen(cares: view[f64], state: i64, left: i64, terms: PathTerms) -> ForeseenPath error[ActingError] can[ActingWorld, Memory.Allocate, Abort.Panic]:
+            raise ActingError.Malformed if cares.len == 0 or state < 0 or state > AskedWorlds::States or left < 1
+            table: WorldTable =
+                world: ReachedWorld = try explored_from((try opened(terms.moves)), state, left)
+                try table_of(&world, cares.len.i64())
+            limits: darray[i64] = [0 for _ in 0..<left]
+            catch Inverse::solve(terms.moves, table.ends[:], table.targets[:], table.chances[:], table.worths[:], table.ends[0:0], limits[:], state, cares, terms.spread, terms.rate, 0):
+                found: ForeseenPath{chances: found[1 + 2 * cares.len:].clone(), worths: found[1 + cares.len:1 + 2 * cares.len].clone()}
+                error reason: raise refusal(reason)

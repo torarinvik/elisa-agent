@@ -1,8 +1,15 @@
 """
 The weights of the goals another may have, narrowed by each move it is seen to make (THEORY §92.1). Under each goal it
 is taken to act nearly best: the chance of a move grows as the exponential of `sureness` times its worth.
+
+    watched: WatchedGoals = try Watchers::opened(priors[:], 2, 1.5, false)
+    can ActingWorld with Corridor():
+        try Watchers::seen(&watched, state, move, 4)
+        next: darray[f64] = try Watchers::expected(&watched, after, 3)
+
+`weights` can be kept, and given to `afresh` later.
 """
-include "./prospects.elisa.inc"
+include "./prospects.elisa"
 include "estimation/softmax.elisa"
 
 struct WatchedGoals:
@@ -39,7 +46,7 @@ module Watchers:
                 scores[:] /= total
 
         # Writes what each move counts for under a goal: the greatest is 0, so that no scale loses it.
-        def score(watched: mutable WatchedGoals&, goal: i64, state: i64, left: i64) -> void error[ActingError] can[ActingCaller, Memory.Allocate, Abort.Panic]:
+        def score(watched: mutable WatchedGoals&, goal: i64, state: i64, left: i64) -> void error[ActingError] can[ActingWorld, Memory.Allocate, Abort.Panic]:
             try Prospecting::moves(&watched.prospects, goal, state, left, watched.scores[:])
             raise ActingError.Unbounded if any worth in watched.scores where not finite(worth)
             top: f64 = greatest(watched.scores[:])
@@ -65,24 +72,23 @@ module Watchers:
         def opened(priors: view[f64], moves: i64, sureness: f64, along: bool) -> WatchedGoals error[ActingError] can[Memory.Allocate, Abort.Panic]:
             raise ActingError.Malformed if not weighed(priors) or not finite(sureness) or sureness < 0.0
             region memory(4096)
-            prospects: Prospects = try Prospecting::opened(priors.len.i64(), 0, moves, along)
+            prospects: Prospects = try Prospecting::opened(priors.len.i64(), moves, along)
             WatchedGoals{memory: move memory, prospects: prospects, sureness: sureness, priors: priors.clone(), logs: logged(priors), scores: [0.0 for _ in 0..<moves], shares: [0.0 for _ in priors]}
 
         # Weighs anew from given weights, or from the first ones if none are given, and keeps what was worked out.
-        def afresh(watched: mutable WatchedGoals&, weights: view[f64]) -> void error[ActingError] can[Abort.Panic]:
-            given: view[f64] = weights if weights.len > 0 else watched.priors[:]
+        def afresh(watched: mutable WatchedGoals&, weights: view[f64]? = null) -> void error[ActingError] can[Abort.Panic]:
+            given: view[f64] = get weights else watched.priors[:]
             raise ActingError.Malformed if given.len != watched.priors.count or not weighed(given)
             watched.logs[0:given.len] <- [log(weight) if weight > 0.0 else -1.0 / 0.0 for weight in given]
 
         # The chance of each move from a state with some steps to go, if a goal is the other's.
-        def chances(watched: mutable WatchedGoals&, goal: i64, state: i64, left: i64, output: mutable view[f64]) -> void error[ActingError] can[ActingCaller, Memory.Allocate, Abort.Panic]:
-            raise ActingError.Malformed if output.len != watched.scores.count
+        def chances(watched: mutable WatchedGoals&, goal: i64, state: i64, left: i64) -> darray[f64] error[ActingError] can[ActingWorld, Memory.Allocate, Abort.Panic]:
             try score(watched, goal, state, left)
             softened(watched.scores[:])
-            output[:] <- watched.scores[0:output.len]
+            watched.scores.clone()
 
         # Weighs the goals by a move seen. A refused move leaves the weights as they were.
-        def seen(watched: mutable WatchedGoals&, state: i64, action: i64, left: i64) -> void error[ActingError] can[ActingCaller, Memory.Allocate, Abort.Panic]:
+        def seen(watched: mutable WatchedGoals&, state: i64, action: i64, left: i64) -> void error[ActingError] can[ActingWorld, Memory.Allocate, Abort.Panic]:
             raise ActingError.Malformed if action < 0 or action >= watched.scores.count.i64()
             for goal in 0..<watched.logs.count |watched|:
                 watched.shares[goal] <- watched.logs[goal]
@@ -93,20 +99,14 @@ module Watchers:
             raise ActingError.Impossible if not finite(top)
             watched.logs[:] <- [share - top for share in watched.shares[0:watched.logs.count]]
 
-        def weights(watched: WatchedGoals&, output: mutable view[f64]) -> void error[ActingError] can[Abort.Panic]:
-            raise ActingError.Malformed if output.len != watched.logs.count
-            output[:] <- watched.logs[0:output.len]
-            softened(output)
+        # The weight of each goal after the moves seen, with a sum of 1.
+        def weights(watched: WatchedGoals&) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
+            weights: mutable darray[f64] = watched.logs.clone()
+            softened(weights[:])
+            weights
 
         # The chance of each next move, over the goals as weighed.
-        def expected(watched: mutable WatchedGoals&, state: i64, left: i64, output: mutable view[f64]) -> void error[ActingError] can[ActingCaller, Memory.Allocate, Abort.Panic]:
-            raise ActingError.Malformed if output.len != watched.scores.count
-            output[:] <- [0.0 for _ in output]
-            watched.shares[:] <- watched.logs[0:watched.shares.count]
-            softened(watched.shares[:])
-            for goal in 0..<watched.shares.count |watched, output|:
-                continue if not (watched.shares[goal] > 0.0)
-                try score(watched, goal.i64(), state, left)
-                softened(watched.scores[:])
-                output[:] <- [output_value + watched.shares[goal] * score_value
-                              for output_value, score_value in output.zip(watched.scores[0:output.len])]
+        def expected(watched: mutable WatchedGoals&, state: i64, left: i64) -> darray[f64] error[ActingError] can[ActingWorld, Memory.Allocate, Abort.Panic]:
+            for goal, share in weights(watched).enumerate() |watched, expected: darray[f64] = [0.0 for _ in watched.scores]| -> expected:
+                continue if not (share > 0.0)
+                expected[:] += [share * chance for chance in try chances(watched, goal.i64(), state, left)]

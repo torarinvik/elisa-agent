@@ -142,10 +142,7 @@ def meaningful_choice(start: S, actions: Sequence[A], goals: Mapping[G, float], 
     moves = (*actions, default)
     asked = Asked[S]((alone,) * len(moves) + (among,) * len(moves) + (held,) * len(moves), moves * 3, value,
                       tuple(goals))
-    parts = array("d", bytes(8 * 6))
-    asked(asked.kernel.measure_choice, asked.asked, len(moves) - 1, len(moves) - 1, start, steps,
-          array("d", goals.values()), parts)
-    return Choice(*parts)
+    return Choice(*asked(asked.kernel.measure_choice, asked.asked, len(moves) - 1, start, steps, array("d", goals.values())))
 
 
 def shortfall(levels: Mapping[E, float], floors: Mapping[E, float], slack: float = 1e-9) -> float:

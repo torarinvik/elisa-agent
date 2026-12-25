@@ -1,5 +1,6 @@
 """A Python caller's levels: a mapping from entities to numbers for each action, and one with the floors."""
-include "./floors.elisa.inc"
+include "../public/acting/floors.elisa"
+include "../public/acting/acting_worlds.elisa"
 include "./python_numbers.elisa.inc"
 
 extern PyObject_GetItem(mapping: py::Object, key: py::Object) -> py::Object?

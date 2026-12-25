@@ -1,0 +1,165 @@
+"""
+The parts of what an entity can make of its choices (THEORY §90.1). It may come to want each of several goals, which
+value the state it ends in. Its moves lead elsewhere in each of three worlds, which the program gives in a handler for
+`EntityWorlds`: alone, among others who act, and as it believes.
+
+    can EntityWorlds with Household():
+        choice: ChoiceParts = try MeaningfulChoices::measured(ChoiceQuestion{start: 0, steps: 4, moves: 3}, weights[:])
+    helped: f64 = choice.free - choice.default
+"""
+include "./prospects.elisa"
+
+const enum PossibleWorld of u8:
+    # Others do nothing.
+    Alone
+    Among
+    # What the entity believes, by which it chooses.
+    Believed
+
+effect EntityWorlds:
+    # The states that a move may lead to in a world, or without a move what an entity does that does not choose.
+    def outcomes(world: PossibleWorld, state: i64, action: i64?) -> darray[PossibleOutcome] error[ActingError]
+    # What a state is worth under a goal.
+    def worth(goal: i64, state: i64) -> f64 error[ActingError]
+
+struct ChoiceQuestion:
+    start: i64
+    steps: i64
+    moves: i64
+
+# What there is to choose. All but the first are means over the goals.
+struct ChoiceParts:
+    # The log of how many states can be reached alone, and the best of them.
+    reached: f64
+    best: f64
+    # What the entity can secure alone, what it secures alone acting on its belief, and what is left of that among others.
+    secured: f64
+    understood: f64
+    free: f64
+    # What it gets among others without choosing. Choosing is worth `free` less this.
+    default: f64
+
+struct ChoiceWorlds:
+    alone: mutable Prospects
+    among: mutable AskedRows
+    held: mutable Prospects
+
+# What following fixed moves is worth from each state with some steps to go.
+struct FollowedWorths:
+    places: mutable NumberMap
+    states: mutable darray[i64]
+    steps: mutable darray[i64]
+    taken: mutable darray[i64]
+    worths: mutable darray[f64]
+    terms: mutable darray[f64]
+
+module MeaningfulChoices:
+    private:
+        extern log(value: f64) -> f64
+
+        # A move of a world has the world's number times one more than there are moves, plus its own. The last move of
+        # each world is that of an entity that does not choose.
+        handler static NumberedWorlds(moves: i64) for ActingWorld:
+            def outcomes(state: i64, action: i64) -> darray[PossibleOutcome] error[ActingError] can[EntityWorlds]:
+                world: PossibleWorld = PossibleWorld.Alone if action <= moves else (PossibleWorld.Among if action <= 2 * moves + 1 else PossibleWorld.Believed)
+                number: i64 = action % (moves + 1)
+                try EntityWorlds.outcomes(world, state, null if number == moves else number)
+
+            def worth(goal: i64, state: i64) -> f64 error[ActingError] can[EntityWorlds]:
+                try EntityWorlds.worth(goal, state)
+
+        def place_of(followed: mutable FollowedWorths&, state: i64, left: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
+            requires state >= 0 and left >= 0
+            place: i64 = followed.states.count.i64()
+            _ = |followed|
+                key: i64 = state * (AskedWorlds::States + 1) + left
+                _ =
+                    held: i64 = NumberMaps::found(&followed.places, key, -1)
+                    return held if held >= 0
+                NumberMaps::put(&followed.places, key, place)
+            followed.states.push(state)
+            followed.steps.push(left)
+            followed.taken.push(-1)
+            followed.worths.push(0.0)
+            place
+
+        # Takes the move of a state met on the way, which leads to further states with a step less to go.
+        def step(followed: mutable FollowedWorths&, world: mutable AskedRows&, held: mutable Prospects&, goal: i64, default_action: i64, place: usize) -> void error[ActingError] can[ActingWorld, Memory.Allocate, Abort.Panic]:
+            left: i64 = followed.steps[place]
+            return if left == 0
+            followed.taken[place] <- |world, held|
+                state: i64 = followed.states[place]
+                action: i64 = default_action if default_action >= 0 else try Prospecting::chosen(held, goal, state, left)
+                try AskedWorlds::row(world, state, action)
+            for edge in AskedWorlds::start(world, followed.taken[place])..<world.ends[followed.taken[place]] |followed|:
+                _ = place_of(followed, world.targets[edge], left - 1)
+
+        def travel(followed: mutable FollowedWorths&, world: mutable AskedRows&, held: mutable Prospects&, goal: i64, default_action: i64) -> void error[ActingError] can[ActingWorld, Memory.Allocate, Abort.Panic]:
+            while place < followed.states.count |followed, world, held, place: usize = 0|:
+                try step(followed, world, held, goal, default_action, place)
+                place <- place + 1
+
+        # What the first place is worth. A place comes before every place that its worth rests on.
+        def added_up(followed: mutable FollowedWorths&, world: mutable AskedRows&, held: mutable Prospects&, goal: i64, default_action: i64) -> f64 error[ActingError] can[ActingWorld, Memory.Allocate, Abort.Panic]:
+            try travel(followed, world, held, goal, default_action)
+            for back in 1..=followed.states.count |followed, held|:
+                place: usize = followed.states.count - back
+                row: i64 = followed.taken[place]
+                if row < 0:
+                    followed.worths[place] <- try Prospecting::value(held, goal, followed.states[place])
+                else:
+                    followed.terms.resize(0)
+                    for edge in AskedWorlds::start(world, row)..<world.ends[row] |followed|:
+                        further: i64 = place_of(followed, world.targets[edge], followed.steps[place] - 1)
+                        followed.terms.push(world.chances[edge] * followed.worths[further])
+                    followed.worths[place] <- ExactSum::of(followed.terms[:])
+            followed.worths[0]
+
+        # What following the moves believed best, or one fixed move, is worth in a world.
+        def followed_worth(world: mutable AskedRows&, held: mutable Prospects&, goal: i64, question: ChoiceQuestion, default_action: i64) -> f64 error[ActingError] can[ActingWorld, Memory.Allocate, Abort.Panic]:
+            followed: mutable FollowedWorths = FollowedWorths{places: NumberMaps::empty(), states: [], steps: [], taken: [], worths: [], terms: []}
+            _ = place_of(&followed, question.start, question.steps)
+            try added_up(&followed, world, held, goal, default_action)
+
+        def best_of(held: mutable Prospects&, goal: i64, states: view[i64]) -> f64 error[ActingError] can[ActingWorld, Memory.Allocate, Abort.Panic]:
+            for number, state in states.enumerate() |held, best: f64 = 0.0| -> best:
+                worth: f64 = try Prospecting::value(held, goal, state)
+                best <- worth if number == 0 or worth > best else best
+
+        # What each part but the first is under one goal: the best state, and what the entity secures.
+        def parts_of(worlds: mutable ChoiceWorlds&, question: ChoiceQuestion, goal: i64, outcomes: view[i64]) -> f64[5] error[ActingError] can[ActingWorld, Memory.Allocate, Abort.Panic]:
+            [
+                try best_of(&worlds.held, goal, outcomes),
+                try Prospecting::worth(&worlds.alone, goal, question.start, question.steps),
+                try followed_worth(&worlds.alone.rows, &worlds.held, goal, question, -1),
+                try followed_worth(&worlds.among, &worlds.held, goal, question, -1),
+                try followed_worth(&worlds.among, &worlds.held, goal, question, question.moves)]
+
+        def valid(question: ChoiceQuestion, weights: view[f64]) -> bool can[Abort.Panic]:
+            question.steps >= 1 and question.moves >= 1 and question.moves < AskedWorlds::States / 3 and weights.len > 0 and not any weight in weights where not (weight >= 0.0)
+
+        def opened(question: ChoiceQuestion, goals: i64) -> ChoiceWorlds error[ActingError] can[Memory.Allocate, Abort.Panic]:
+            alone: Prospects = try Prospecting::opened(goals, question.moves, false)
+            among: AskedRows = try AskedWorlds::empty(question.moves + 1, question.moves + 1)
+            held: Prospects = try Prospecting::opened(goals, question.moves, false, 2 * (question.moves + 1))
+            ChoiceWorlds{alone: alone, among: among, held: held}
+
+        def parted(question: ChoiceQuestion, weights: view[f64], total: f64) -> ChoiceParts error[ActingError] can[ActingWorld, Memory.Allocate, Abort.Panic]:
+            worlds: mutable ChoiceWorlds = try opened(question, weights.len.i64())
+            outcomes: darray[i64] = |worlds|
+                try AskedWorlds::reached(&worlds.alone.rows, question.start, question.steps)
+            raise ActingError.Malformed if outcomes.count == 0
+            means: f64[5] = |worlds|
+                for goal, weight in weights.enumerate() |worlds, means: f64[5] = []| -> means:
+                    parts: f64[5] = try parts_of(&worlds, question, goal.i64(), outcomes[:])
+                    means[:] += [weight / total * part for part in parts]
+            ChoiceParts{reached: log(outcomes.count.f64()), best: means[0], secured: means[1], understood: means[2], free: means[3], default: means[4]}
+
+    public:
+        # What an entity can make of its moves in some steps, where it may come to want each goal by its weight.
+        def measured(question: ChoiceQuestion, weights: view[f64]) -> ChoiceParts error[ActingError] can[EntityWorlds, Memory.Allocate, Abort.Panic]:
+            raise ActingError.Malformed if not valid(question, weights)
+            total: f64 = ExactSum::of(weights)
+            raise ActingError.Malformed if not (total > 0.0)
+            can ActingWorld with NumberedWorlds(question.moves):
+                return try parted(question, weights, total)

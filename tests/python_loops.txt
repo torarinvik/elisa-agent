@@ -93,7 +93,7 @@
 6 49 src/nca/planner/graph_witness.py
 14 50 src/nca/planner/horizon.py
 4 75 src/nca/planner/inverse.py
-6 13 src/nca/planner/looking.py
+6 11 src/nca/planner/looking.py
 5 15 src/nca/planner/requests.py
 29 125 src/nca/planner/route_planner.py
 2 4 src/nca/planner/terms.py

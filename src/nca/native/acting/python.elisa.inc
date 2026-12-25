@@ -1,5 +1,5 @@
 """A Python caller's worlds: a dictionary holds the number of each state met and a list the states by number."""
-include "./asked.elisa.inc"
+include "../public/acting/meaningful_choices.elisa"
 include "./python_numbers.elisa.inc"
 
 # The function and the action of each move, the value function, the goals, and the numbers and labels of the states.
@@ -46,39 +46,52 @@ module AskedLabels:
         def state_number(asked: AskedObjects, state: py::Object) -> i64 error[NumberingError]:
             try known_state(asked, state)
 
-        def outcomes(asked: AskedObjects, state: i64, action: i64, targets: mutable view[i64], chances: mutable view[f64]) -> i64 error[NumberingError] can[Abort.Panic]:
+        def outcomes(asked: AskedObjects, state: i64, action: i64) -> darray[PossibleOutcome] error[NumberingError] can[Memory.Allocate, Abort.Panic]:
             items: py::Object = try answers(asked, state, action)
             defer block:
                 Py_DecRef(items)
-            count: i64 = PyList_Size(items).i64()
-            return count if count > targets.len.i64()
-            for place in 0..<count |targets, chances| -> count:
+            for place in 0..<PyList_Size(items) |outcomes: darray[PossibleOutcome] = []| -> outcomes:
                 pair: py::Object =
-                    item: py::Object = get PyList_GetItem(items, place.isize()) else raise NumberingError.Raised
+                    item: py::Object = get PyList_GetItem(items, place) else raise NumberingError.Raised
                     get PySequence_Tuple(item) else raise NumberingError.Raised
                 defer block:
                     Py_DecRef(pair)
                 raise NumberingError.Malformed if PyTuple_Size(pair) != 2
-                targets[place] <- try known_state(asked, (try PythonValues::item(pair, 0)))
-                chances[place] <- try PythonNumbers::real(try PythonValues::item(pair, 1))
+                target: i64 = try known_state(asked, (try PythonValues::item(pair, 0)))
+                outcomes.push(PossibleOutcome{state: target, chance: try PythonNumbers::real(try PythonValues::item(pair, 1))})
 
-        def worth(asked: AskedObjects, goal: i64, state: i64, worth: mutable view[f64]) -> void error[NumberingError] can[Abort.Panic]:
+        def worth(asked: AskedObjects, goal: i64, state: i64) -> f64 error[NumberingError]:
             label: py::Object = get PyList_GetItem(asked.states, state.isize()) else raise NumberingError.Raised
             said: py::Object = try valued(asked, goal, label)
             defer block:
                 Py_DecRef(said)
-            worth[0] <- try PythonNumbers::real(said)
+            try PythonNumbers::real(said)
 
-handler static AskedPython(asked: AskedObjects) for ActingCaller:
-    def outcomes(state: i64, action: i64, targets: mutable view[i64], chances: mutable view[f64]) -> i64:
-        catch AskedLabels::outcomes(asked, state, action, targets, chances):
-            count: count
-            error _: -1
+def answered(asked: AskedObjects, state: i64, action: i64) -> darray[PossibleOutcome] error[ActingError] can[Memory.Allocate, Abort.Panic]:
+    catch AskedLabels::outcomes(asked, state, action):
+        outcomes: outcomes
+        error _: raise ActingError.Stopped
 
-    def worth(goal: i64, state: i64, said: mutable view[f64]) -> bool:
-        catch AskedLabels::worth(asked, goal, state, said):
-            _: true
-            error _: false
+def worth_of(asked: AskedObjects, goal: i64, state: i64) -> f64 error[ActingError]:
+    catch AskedLabels::worth(asked, goal, state):
+        worth: worth
+        error _: raise ActingError.Stopped
+
+handler static AskedPython(asked: AskedObjects) for ActingWorld:
+    def outcomes(state: i64, action: i64) -> darray[PossibleOutcome] error[ActingError]:
+        try answered(asked, state, action)
+
+    def worth(goal: i64, state: i64) -> f64 error[ActingError]:
+        try worth_of(asked, goal, state)
+
+# The caller's moves are those of the three worlds, one after the other, each world's ending with that of an entity that
+# does not choose.
+handler static AskedWorldsOfPython(asked: AskedObjects, moves: i64) for EntityWorlds:
+    def outcomes(world: PossibleWorld, state: i64, action: i64?) -> darray[PossibleOutcome] error[ActingError]:
+        try answered(asked, state, world.i64() * (moves + 1) + (get action else moves))
+
+    def worth(goal: i64, state: i64) -> f64 error[ActingError]:
+        try worth_of(asked, goal, state)
 
 # The number of a state of the caller's. What Python raised is left as it is.
 def numbered(asked: AskedObjects, state: py::Object) -> i64 error[ActingError]:
