@@ -3,8 +3,6 @@ include "./requests.elisa.inc"
 include "./sources.elisa.inc"
 include "./builds.elisa.inc"
 
-extern write(descriptor: i32, bytes: void&, count: usize) -> isize can[Blocking.IO]
-
 # What a Python says of itself, and where it finds the packages it was asked about.
 struct AskedPython:
     program: darray[u8]
@@ -26,13 +24,6 @@ module BuildCommands:
         # Writes the program, the ending of its extensions, and for each folder of each package its name and its path, with a
         # nought after each.
         const Question: sview = "import importlib.util, os, sys, sysconfig\ntold = [sys.executable, sysconfig.get_config_var('EXT_SUFFIX')]\nfor name in sys.argv[1:]:\n    try:\n        spec = importlib.util.find_spec(name)\n    except ModuleNotFoundError:\n        spec = None\n    for place in (spec and spec.submodule_search_locations) or ():\n        told += [name, place]\nsys.stdout.buffer.write(b''.join(os.fsencode(text) + b'\\0' for text in told))\n"
-
-        def said(descriptor: i32, parts: view[sview]) -> void can[Memory.Allocate, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
-            text: darray[u8] = HomePrograms::joined(parts)
-            while place < text.count |place: usize = 0|:
-                count: isize = write(descriptor, (&text[place]).cast[void&], text.count - place)
-                break if count <= 0
-                place <- place + count.usize()
 
         def refuse(why: mutable darray[u8]&, parts: view[sview]) -> void error[BuildRefusal] can[Memory.Allocate]:
             why.extend(HomePrograms::joined(parts)[:])
@@ -73,8 +64,8 @@ module BuildCommands:
         def is_old(tools: BuildTools&, source: view[u8]) -> bool can[Memory.Allocate, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             BuildPlaces::followed(source)[:].sview() == BuildPlaces::followed(BuildPlaces::within(tools.core[:], OldStores)[:])[:].sview()
 
-        # Builds everything, and only then gives each product its place.
-        def built(tools: BuildTools&, python: AskedPython&, sources: view[NamedSource], again: bool) -> void error[BuildRefusal] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
+        # Builds everything, some products at once, and only then gives each product its place.
+        def built(tools: BuildTools&, python: AskedPython&, sources: view[NamedSource], again: bool, together: usize) -> void error[BuildRefusal] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
             stage: mutable BuildStage =
                 common: InputDigest? = try (LibraryBuilds::common(tools) can Global.Read) else raise BuildRefusal.Build(BuildError.Learn, [])
                 LibraryBuilds::opened((StopRequests::held() can Global{Read,Write}), common, again)
@@ -86,8 +77,16 @@ module BuildCommands:
                         catch (one(&stage, tools, PythonTarget{program: python.program[:].sview(), suffix: python.suffix[:].sview()}, &source) can Global{Read,Write}):
                             _: pass
                             error reason: raise BuildRefusal.Build(reason, source.path.clone())
+            _ = try made(&stage, tools, together) can Global{Read,Write}
             try (LibraryBuilds::settled(&stage, tools) can Global.Read) else raise BuildRefusal.Build(BuildError.Folder, [])
-            said(1, ["built ", HomePrograms::decimal(stage.built)[:].sview(), ", kept ", HomePrograms::decimal(stage.kept)[:].sview(), "\n"][:])
+            BuildSteps::said(1, ["built ", HomePrograms::decimal(stage.built)[:].sview(), ", kept ", HomePrograms::decimal(stage.kept)[:].sview(), "\n"][:])
+
+        # Makes what a stage has planned. A refusal names the source.
+        def made(stage: mutable BuildStage&, tools: BuildTools&, together: usize) -> void error[BuildRefusal] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
+            failing: mutable darray[u8] = []
+            catch (LibraryBuilds::made(stage, tools, together, &failing) can Global{Read,Write}):
+                _: pass
+                error reason: raise BuildRefusal.Build(reason, failing)
 
         def one(stage: mutable BuildStage&, tools: BuildTools&, target: PythonTarget, source: NamedSource&) -> void error[BuildError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
             path: sview = source.path[:].sview()
@@ -104,15 +103,16 @@ module BuildCommands:
             catch (LibraryBuilds::expert(&stage, tools, source, place) can Global{Read,Write}):
                 _: pass
                 error reason: raise BuildRefusal.Build(reason, source[:].clone())
+            _ = try made(&stage, tools, 1) can Global{Read,Write}
             try (LibraryBuilds::settled(&stage, tools) can Global.Read) else raise BuildRefusal.Build(BuildError.Folder, place[:].clone())
 
         def told_tools(tools: BuildTools&) -> void can[Memory.Allocate, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
-            said(1, ["ELISA_STAGE1=", tools.compiler[:].sview(), "\n"][:]) if tools.compiler.count > 0
-            said(1, ["ELISA_RUNTIME_OBJ=", tools.runtime[:].sview(), "\n"][:]) if tools.runtime.count > 0
+            BuildSteps::said(1, ["ELISA_STAGE1=", tools.compiler[:].sview(), "\n"][:]) if tools.compiler.count > 0
+            BuildSteps::said(1, ["ELISA_RUNTIME_OBJ=", tools.runtime[:].sview(), "\n"][:]) if tools.runtime.count > 0
 
         def told_flags(tools: BuildTools&) -> void error[BuildRefusal] can[Memory.Allocate, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             for word in try LibraryBuilds::flags(tools) else raise BuildRefusal.Build(BuildError.Learn, []):
-                said(1, [word[:].sview(), "\n"][:])
+                BuildSteps::said(1, [word[:].sview(), "\n"][:])
 
         # The packages whose sources a request selects from, of which there are none where it names the sources.
         def packages(request: BuildRequest&) -> darray[sview] can[Memory.Allocate]:
@@ -132,7 +132,7 @@ module BuildCommands:
                     try chosen(why, tools, found[:], request.names[:])
             if tools.runtime.count == 0 and (any source in sources where source.role == SourceRole.Expert):
                 try refuse(why, ["building standalone experts needs --runtime or ELISA_RUNTIME_OBJ"][:])
-            try built(tools, &python, sources[:], request.again) can Global{Read,Write}
+            try built(tools, &python, sources[:], request.again, request.jobs if request.jobs > 0 else BuildSteps::usual_number()) can Global{Read,Write}
 
         def done(why: mutable darray[u8]&, tools: BuildTools&, request: BuildRequest&) -> void error[BuildRefusal] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
             match request.question:
@@ -180,16 +180,16 @@ module BuildCommands:
             match refusal:
                 BuildRefusal.Words: misused(why.sview())
                 BuildRefusal.Work:
-                    said(2, ["error: ", why.sview() if why.len > 0 else "a package's sources cannot be read", "\n"][:])
+                    BuildSteps::said(2, ["error: ", why.sview() if why.len > 0 else "a package's sources cannot be read", "\n"][:])
                     1
                 BuildRefusal.Build(reason, source):
-                    said(2, ["error: ", reason(tools, reason)[:].sview(), " in building " if source.count > 0 else "", source[:].sview(), "\n"][:])
+                    BuildSteps::said(2, ["error: ", reason(tools, reason)[:].sview(), " in building " if source.count > 0 else "", source[:].sview(), "\n"][:])
                     match reason:
                         BuildError.Stopped(request): 128 + request.i32()
                         _: 2 if is_misuse(reason) else 1
 
         def misused(why: sview) -> i32 can[Memory.Allocate, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
-            said(2, [BuildRequests::usage(), "python -m nca.native: error: ", why, "\n"][:])
+            BuildSteps::said(2, [BuildRequests::usage(), "python -m nca.native: error: ", why, "\n"][:])
             2
 
     public:
@@ -198,9 +198,9 @@ module BuildCommands:
         def run(words: view[sview], core: view[u8]) -> i32 can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
             request: BuildRequest = catch BuildRequests::read(words):
                 request: request
-                error reason: return misused(AgentRequests::reason(reason))
+                error reason: return misused("--jobs takes a whole number above 0" if reason == UsageError.Number else AgentRequests::reason(reason))
             if request.question == BuildQuestion.Help:
-                said(1, [BuildRequests::usage(), BuildRequests::help()][:])
+                BuildSteps::said(1, [BuildRequests::usage(), BuildRequests::help()][:])
                 return 0
             tools: BuildTools = BuildPlaces::tools(core, request.compiler, request.runtime, request.learn)
             why: mutable darray[u8] = []

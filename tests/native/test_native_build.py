@@ -52,7 +52,7 @@ def test_builder_builds_kernels_and_experts_and_skips_included_parts(workshop: W
     workshop.source("experts/other.elisa", "export fn nca_step_v4(input: view[u8]) -> i64 = answer\n")
     before = workshop.files().keys()
     assert workshop.run("--runtime", str(workshop.runtime), "--package", "hypothetical_parts").returncode == 0
-    assert workshop.built() == ["answer.elisa", "join.elisa", "table.elisa", "kernel.elisa"]
+    assert sorted(workshop.built()) == ["answer.elisa", "join.elisa", "kernel.elisa", "table.elisa"]
     assert workshop.files().keys() - before == {
         "experts/answer.so", "experts/join.so", "experts/table.so", f"kernel{SUFFIX}", "kernel.pyi"}
     # The run-time object that stands beside the compiler is another one's name, so none is found.
@@ -119,6 +119,7 @@ def test_an_expert_is_compiled_for_a_shared_library_with_the_learn_that_was_chos
     (("--expert", "expert.elisa", "--runtime", "r.o", "--output", "a.so", "first"), "takes no kernel selectors"),
     (("--expert", "expert.elisa", "--runtime", "r.o", "--output", "a.txt"), "expected a .so or .dylib output"),
     (("--expert", "a.so", "--runtime", "r.o", "--output", "a.so"), "output must be distinct from its inputs"),
+    (("--jobs", "0"), "--jobs takes a whole number above 0"), (("--jobs=two",), "--jobs takes a whole number above 0"),
     (("--absent",), "takes no such argument"), (("--pack", "hypothetical_parts"), "takes no such argument"), (("--expert",), "lacks an argument"),
 ])
 def test_a_line_that_asks_for_no_build_is_refused(workshop: Workshop, words: tuple[str, ...], reason: str) -> None:

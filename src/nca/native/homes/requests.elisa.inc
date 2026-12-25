@@ -38,10 +38,6 @@ struct OptionValue:
 
 module AgentRequests:
     private:
-        def whole(word: sview) -> i64 error[UsageError] can[Abort.Panic]:
-            raise UsageError.Number if word.len == 0 or word.len > 18 or (any byte in word where byte < 48 or byte > 57)
-            (number * 10 + (byte - 48).i64() for byte in word with number: i64 = 0)
-
         def host(words: view[sview]) -> darray[u8] error[UsageError] can[Memory.Allocate, Abort.Panic]:
             raise UsageError.Missing if words.len == 0 or (words.len == 1 and words[0] == "--")
             for word in words[(1 if words[0] == "--" else 0):] |host: darray[u8] = []| -> host:
@@ -105,6 +101,10 @@ module AgentRequests:
             any word in words[:own] where word == "-h" or word == "--help"
 
     public:
+        def whole(word: sview) -> i64 error[UsageError] can[Abort.Panic]:
+            raise UsageError.Number if word.len == 0 or word.len > 18 or (any byte in word where byte < 48 or byte > 57)
+            (number * 10 + (byte - 48).i64() for byte in word with number: i64 = 0)
+
         # Reads `NAME VALUE` or `NAME=VALUE` where the words begin.
         def option(words: view[sview], name: sview) -> OptionValue error[UsageError] can[Abort.Panic]:
             word: sview = words[0]

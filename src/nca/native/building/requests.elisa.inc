@@ -25,10 +25,12 @@ struct BuildRequest:
     sources: mutable darray[sview]
     # Whether to build what did not change too.
     again: mutable bool
+    # How many products to make at once, or 0 for as many as the machine has fast cores.
+    jobs: mutable usize
 
 module BuildRequests:
     private:
-        const Options: sview[9] = ["--compiler", "--runtime", "--learn", "--python", "--expert", "--output", "--package", "--source", "--show"]
+        const Options: sview[10] = ["--compiler", "--runtime", "--learn", "--python", "--expert", "--output", "--package", "--source", "--jobs", "--show"]
 
         const Again: sview = "--rebuild"
 
@@ -50,10 +52,15 @@ module BuildRequests:
                 "flags": BuildQuestion.Flags
                 _: raise UsageError.Unknown
 
-        def empty(question: BuildQuestion) -> BuildRequest:
-            BuildRequest{question: question, compiler: "", runtime: "", learn: "", python: "", expert: "", output: "", names: [], packages: [], sources: [], again: false}
+        def above_nought(word: sview) -> usize error[UsageError] can[Abort.Panic]:
+            number: i64 = try AgentRequests::whole(word)
+            raise UsageError.Number if number == 0
+            number.usize()
 
-        def noted(request: mutable BuildRequest, read: ReadOption) -> BuildRequest error[UsageError] can[Memory.Allocate]:
+        def empty(question: BuildQuestion) -> BuildRequest:
+            BuildRequest{question: question, compiler: "", runtime: "", learn: "", python: "", expert: "", output: "", names: [], packages: [], sources: [], again: false, jobs: 0}
+
+        def noted(request: mutable BuildRequest, read: ReadOption) -> BuildRequest error[UsageError] can[Memory.Allocate, Abort.Panic]:
             match read.option:
                 "--compiler": request.compiler <- read.value
                 "--runtime": request.runtime <- read.value
@@ -63,6 +70,7 @@ module BuildRequests:
                 "--output": request.output <- read.value
                 "--package": request.packages.push(read.value)
                 "--source": request.sources.push(read.value)
+                "--jobs": request.jobs <- try above_nought(read.value)
                 _: request.question <- try question(read.value)
             request
 
@@ -84,7 +92,7 @@ module BuildRequests:
             request
 
         def usage() -> sview:
-            "usage: python -m nca.native [-h] [--compiler COMPILER] [--package PACKAGE] [--expert EXPERT] [--runtime RUNTIME]\n                            [--output OUTPUT] [--learn LEARN] [--python PYTHON] [--source SOURCE] [--show {tools,flags}]\n                            [--rebuild] [names ...]\n"
+            "usage: python -m nca.native [-h] [--compiler COMPILER] [--package PACKAGE] [--expert EXPERT] [--runtime RUNTIME]\n                            [--output OUTPUT] [--learn LEARN] [--python PYTHON] [--source SOURCE] [--show {tools,flags}]\n                            [--jobs JOBS] [--rebuild] [names ...]\n"
 
         def help() -> sview:
-            "\nBuild the native kernels whose sources, compiler, flags or Python changed since they were built.\n\n  names                 kernels by name or package path (default: all except old_stores, which needs SQLite)\n  --compiler COMPILER   the Elisa stage1 compiler (default: ELISA_STAGE1, or elisac-stage1 on PATH)\n  --package PACKAGE     installed package whose kernels and standalone experts to build, each expert beside its source\n                        (repeatable; default: nca.native)\n  --expert EXPERT       standalone expert source\n  --runtime RUNTIME     matching Elisa runtime object for standalone experts (default: ELISA_RUNTIME_OBJ, or the one\n                        installed with the compiler)\n  --output OUTPUT       standalone shared library path\n  --learn LEARN         Elisa Learn's Elisa source folder (default: ELISA_LEARN_SOURCES)\n  --python PYTHON       the interpreter to build kernels for, which finds the packages (default: python3)\n  --source SOURCE       the source of a kernel to build beside it (repeatable)\n  --show {tools,flags}  tell the compiler and its runtime object, or the words that native code is compiled with\n  --rebuild             build what did not change too\n"
+            "\nBuild the native kernels whose sources, compiler, flags or Python changed since they were built.\n\n  names                 kernels by name or package path (default: all except old_stores, which needs SQLite)\n  --compiler COMPILER   the Elisa stage1 compiler (default: ELISA_STAGE1, or elisac-stage1 on PATH)\n  --package PACKAGE     installed package whose kernels and standalone experts to build, each expert beside its source\n                        (repeatable; default: nca.native)\n  --expert EXPERT       standalone expert source\n  --runtime RUNTIME     matching Elisa runtime object for standalone experts (default: ELISA_RUNTIME_OBJ, or the one\n                        installed with the compiler)\n  --output OUTPUT       standalone shared library path\n  --learn LEARN         Elisa Learn's Elisa source folder (default: ELISA_LEARN_SOURCES)\n  --python PYTHON       the interpreter to build kernels for, which finds the packages (default: python3)\n  --source SOURCE       the source of a kernel to build beside it (repeatable)\n  --jobs JOBS           how many kernels to build at once (default: as many as the machine has fast cores, up to 8)\n  --show {tools,flags}  tell the compiler and its runtime object, or the words that native code is compiled with\n  --rebuild             build what did not change too\n"

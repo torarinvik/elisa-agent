@@ -11,14 +11,16 @@ extern environment_table: uintptr&
 
 struct InputDigest:
     bytes: u8[32]
+    # How many bytes the files hold that it is of.
+    read: usize = 0
 
 # A product as far as its own request says what it is.
 struct ProductRequest:
-    source: sview
+    source: darray[u8]
     # What it is made for, and the words that it alone is made with.
-    particulars: view[sview]
+    particulars: darray[darray[u8]]
     # The files that it consists of, by their paths. One that the compiler did not make is missing.
-    places: view[darray[u8]]
+    places: darray[darray[u8]]
 
 # The file of a mark by its path without a nought, and the digest that it is to hold.
 struct ProductMark:
@@ -40,8 +42,8 @@ module BuildMarks:
         def inputs(tools: BuildTools&, words: view[darray[u8]], common: InputDigest?, request: ProductRequest&) -> InputDigest? can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
             text: darray[u8] =
                 shared: InputDigest = get common else return null
-                HomePrograms::joined([parts("product", request.particulars)[:].sview(), shared.bytes[:].sview()][:])
-            included: darray[u8] = get listed(tools, words, request.source) else return null
+                HomePrograms::joined([parts("product", [word[:].sview() for word in request.particulars][:])[:].sview(), shared.bytes[:].sview()][:])
+            included: darray[u8] = get listed(tools, words, request.source[:].sview()) else return null
             digest_with(text, lines(included[:])[:])
 
         # Whether the product that is there was made from these inputs.
@@ -49,7 +51,7 @@ module BuildMarks:
             return false if not BuildPlaces::is_file(request.places[0][:])
             expected: ProductMark =
                 made_from: InputDigest = get inputs else return false
-                get mark(made_from, request, request.places) else return false
+                get mark(made_from, request, request.places[:]) else return false
             found: darray[u8] = try DigestFiles::contents(HomeFiles::ended(expected.place[:])[:]) else return false
             found[:].sview() == expected.digest.bytes[:].sview()
 
@@ -147,13 +149,15 @@ module BuildMarks:
 
         # The digest of a text and of files by their paths and contents, or null where one cannot be read.
         def digest_with(text: mutable darray[u8], files: view[darray[u8]]) -> InputDigest? can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
-            for file in files |text|:
-                content: InputDigest = get digest_of(file[:]) else return null
-                text.extend(part(file[:].sview())[:])
-                text.extend(content.bytes[:])
-            InputDigest{bytes: Sha256::digest(text[:])}
+            read: usize =
+                for file in files |text, read: usize = 0| -> read:
+                    content: InputDigest = get digest_of(file[:]) else return null
+                    text.extend(part(file[:].sview())[:])
+                    text.extend(content.bytes[:])
+                    read <- read + content.read
+            InputDigest{bytes: Sha256::digest(text[:]), read: read}
 
         def digest_of(file: view[u8]) -> InputDigest? can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             return null if file.len == 0
             content: darray[u8] = try DigestFiles::contents(HomeFiles::ended(file)[:]) else return null
-            InputDigest{bytes: Sha256::digest(content[:])}
+            InputDigest{bytes: Sha256::digest(content[:]), read: content.count}
