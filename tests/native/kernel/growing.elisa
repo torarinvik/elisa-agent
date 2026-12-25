@@ -1,0 +1,294 @@
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "learned/models.elisa"
+include "planning/kernel_repairs.elisa"
+include "planning/offered_goals.elisa"
+include "runs/plan_processes.elisa"
+
+"""
+A program whose kernel gets what it lacks: it learns a missing expert from examples and has it tested, and founds a type
+of its own that others are led into. It also asks what it could do with what it has, and carries a state on from event to event.
+There is no Python in the process and no library. It exits with the number of the first check that fails.
+"""
+
+const Point: sview = "example.point"
+const Side: sview = "example.side"
+const Word: sview = "example.word"
+const Cases: usize = 600
+const Training: i64 = 60
+
+# What the program's own experts do.
+enum Craft:
+    # Says "left" or "right" for the letter of a side.
+    Words
+    # Gives back what it is given, with one more in its first byte.
+    Next
+    # Adds the first byte of an event to a count, unless that would be too much.
+    Count
+
+# The program's own experts by their numbers in the kernel, and the models that it learned.
+struct Skills:
+    crafts: mutable darray[(expert: ExpertNumber, craft: Craft)]
+    models: mutable ModelSet
+
+def no_skills[@owner]() -> Skills @owner can[Memory.Allocate]:
+    models: ModelSet = LearnedModels::none()
+    Skills{crafts: [], models: models}
+
+handler static WithSkills(skills: Skills&) for OwnExperts:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]], authority: Authority) -> OwnAnswer:
+        for known in skills.crafts:
+            return done(known.craft, inputs) if known.expert.number == expert.number
+        get LearnedModels::answered(&skills.models, expert, inputs) else OwnAnswer.Failed
+
+def done(craft: Craft, inputs: view[view[u8]]) -> OwnAnswer can[Memory.Allocate, Abort.Panic]:
+    match craft:
+        Craft.Words: OwnAnswer.Value(("left"[:] if inputs[0][0] == "L"[0] else "right"[:]).clone(), 1.0)
+        Craft.Next: OwnAnswer.Value([(byte + 1 if place == 0 else byte) for place, byte in inputs[0].enumerate()], 1.0)
+        Craft.Count:
+            return OwnAnswer.Abstained if inputs[1][0] > 100
+            OwnAnswer.Value([inputs[0][0] + inputs[1][0]], 1.0)
+
+def installed(kernel: mutable Kernel&, skills: mutable Skills&, identity: sview, inputs: darray[sview], output: sview, craft: Craft, scope: Kernels::ScopeNumber = Kernels::shared()) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    expert: ExpertNumber = try (Kernels::install_own(kernel, Kernels::OwnExpert{identity: identity, version: "1", inputs: inputs, output: output, effects: []}, scope) can Global{Read,Write})
+    skills.crafts.push((expert, craft))
+    expert
+
+def goal(inputs: view[sview], output: sview) -> Kernels::Goal:
+    Kernels::Goal{inputs: inputs, output: output}
+
+def is_contract(wanted: Kernels::Contract, input: sview, output: sview) -> bool can[Abort.Panic]:
+    wanted.inputs.count == 1 and wanted.inputs[0][:].sview() == input and wanted.output[:].sview() == output
+
+def spread(case: usize, step: usize) -> f64:
+    ((case * step + 7) % 199).f64() / 100.0 - 1.0
+
+# Points, and which side of a line each is on.
+def examples() -> (values: darray[u8], ends: darray[i64]) can[Memory.Allocate, Abort.Panic]:
+    for case in 0..<Cases |values: darray[u8] = [], ends: darray[i64] = []| -> (values, ends):
+        x, y = (spread(case, 37), spread(case, 91))
+        values.extend(LearnedModels::encoded([x, y][:])[:])
+        ends.push(values.count.i64())
+        values.push("L"[0] if x + 2.0 * y < 0.31 else "R"[0])
+        ends.push(values.count.i64())
+
+def certified() -> LearnedModel? can[Memory.Allocate, Abort.Panic]:
+    values, ends = examples()
+    acquirer: mutable CertifiedAcquirer =
+        stages: i64[1] = [Training]
+        try CertifiedAcquirers::opened(CertificationTerms{tolerance: 0.15, confidence: 0.1, validation_cases: 200, batch_limit: 0, known_decisions: 0}, stages[:]) else return null
+    cases: mutable LearningCases = LearningCases{values: values[:], ends: ends[:]}
+    learners: ModelLearner[1] = [ModelLearner.Directions(10)]
+    outcome: ModelOutcome = |cases, acquirer|
+        try LearnedModels::learned(ModelGoal{input: Point, output: Side}, &cases, ModelSearch{learners: learners[:]}, &acquirer) else return null
+    match outcome:
+        ModelOutcome.Certified(model): model
+        ModelOutcome.Refused(_): null
+
+# Learns the sides of points from examples, and nothing else.
+handler static Learning(models: mutable ModelSet&, asked: mutable i64&) for ExpertSupply:
+    def supplied(kernel: mutable Kernel&, scope: Kernels::ScopeNumber, wanted: Kernels::Contract) -> ExpertNumber? error[KernelError] can[Global{Read,Write}]:
+        asked <- asked + 1
+        return null if not is_contract(wanted, Point, Side)
+        model: LearnedModel = get certified() else return null
+        catch (LearnedModels::install(kernel, models, &model, ModelName{identity: "example.sorting", version: "1"}, scope) can Global{Read,Write}):
+            expert: expert
+            error _: null
+
+    def worth(wanted: Kernels::Contract) -> f64:
+        1.0 if is_contract(wanted, Point, Side) else 0.0
+
+def repaired_by_learning(kernel: mutable Kernel&, models: mutable ModelSet&, asked: mutable i64&, wanted: Kernels::Goal, terms: RepairTerms) -> KernelRepair error[KernelError, RepairError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can ExpertSupply with Learning(models, asked):
+        return try (KernelRepairs::repaired(kernel, wanted, terms) can Global{Read,Write})
+
+def said(kernel: Kernel&, skills: Skills&, plan: Kernels::PlanNumber, given: view[Kernels::Value], wanted: view[u8]) -> bool can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can OwnExperts with WithSkills(skills):
+        match (Kernels::attempt_with(kernel, plan, given, Allowance{calls: 10}) can Global{Read,Write}):
+            Kernels::Attempt.Answered(answer): return answer.bytes[:].sview() == wanted.sview()
+            Kernels::Attempt.Stopped(_, _, _): return false
+
+# The kernel can say the side of a point in words once it has learned what the side is.
+def learns(ranked: bool) -> i32 error[KernelError, RepairError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    skills: mutable Skills = no_skills()
+    _ = |kernel, skills|
+        _ = try (installed(&kernel, &skills, "example.words", [Side], Word, Craft.Words) can Global{Read,Write})
+    inputs: sview[1] = [Point]
+    asked: mutable i64 = 0
+    repair: KernelRepair = |kernel, skills, asked|
+        try (repaired_by_learning(&kernel, &skills.models, &asked, goal(inputs[:], Word), RepairTerms{ranked: ranked}) can Global{Read,Write})
+    plan: Kernels::PlanNumber = get repair.plan else return 1
+    return 2 if repair.supplied.count != 1 or repair.supplied[0].number != 1 or repair.requests != asked or repair.medium != null
+    # An expert from points to words would do as well. It is asked for first where the program does not say what each is worth.
+    return 3 if asked != (1 if ranked else 2)
+    point: darray[u8] = LearnedModels::encoded([-0.9, -0.8][:])
+    given: Kernels::Value[1] = [Kernels::Value{type_name: Point, bytes: point[:]}]
+    return 4 if not (said(&kernel, &skills, plan, given[:], "left"[:]) can Global{Read,Write})
+    # There is a plan now, so that nobody is asked again.
+    again: KernelRepair = |kernel, skills, asked|
+        try (repaired_by_learning(&kernel, &skills.models, &asked, goal(inputs[:], Word), RepairTerms{}) can Global{Read,Write})
+    0 if again.requests == 0 and again.supplied.count == 0 and (get again.plan else return 5).number == plan.number else 6
+
+# Makes experts that lead into a medium, and no others.
+handler static IntoMedium(skills: mutable Skills&, medium: view[u8]) for ExpertSupply:
+    def supplied(kernel: mutable Kernel&, scope: Kernels::ScopeNumber, wanted: Kernels::Contract) -> ExpertNumber? error[KernelError] can[Global{Read,Write}]:
+        return null if wanted.output[:].sview() != medium.sview() or wanted.inputs[0][:].sview() == "example.deaf"
+        try (installed(kernel, skills, wanted.inputs[0][:].sview(), [wanted.inputs[0][:].sview()], medium.sview(), Craft.Next, scope) can Global{Read,Write})
+
+    def worth(wanted: Kernels::Contract) -> f64:
+        0.0
+
+def repaired_into(kernel: mutable Kernel&, skills: mutable Skills&, medium: view[u8], wanted: Kernels::Goal, terms: RepairTerms) -> KernelRepair error[KernelError, RepairError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can ExpertSupply with IntoMedium(skills, medium):
+        return try (KernelRepairs::repaired(kernel, wanted, terms) can Global{Read,Write})
+
+def shares_a_medium() -> i32 error[KernelError, RepairError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    skills: mutable Skills = no_skills()
+    medium: darray[u8] = KernelRepairs::medium_of("example.thought")
+    media: sview[3] = ["example.sound", "example.deaf", "example.sight"]
+    inputs: sview[1] = ["example.sight"]
+    terms: RepairTerms = RepairTerms{attempts: 20, media: media[:]}
+    repair: KernelRepair = |kernel, skills|
+        try (repaired_into(&kernel, &skills, medium[:], goal(inputs[:], "example.thought"), terms) can Global{Read,Write})
+    plan: Kernels::PlanNumber = get repair.plan else return 20
+    return 21 if (get repair.medium else return 22)[:].sview() != medium[:].sview() or repair.joining.count != 2 or repair.supplied.count != 2
+    # Both that could be made in the first pass, the deaf one in each of two.
+    return 23 if repair.requests != 4
+    value: u8[1] = [7]
+    given: Kernels::Value[1] = [Kernels::Value{type_name: "example.sight", bytes: value[:]}]
+    wanted: u8[1] = [8]
+    return 24 if not (said(&kernel, &skills, plan, given[:], wanted[:]) can Global{Read,Write})
+    # The medium leads to the same goal from another type, for which nothing has to be asked.
+    others: sview[1] = ["example.sound"]
+    again: KernelRepair = |kernel, skills|
+        try (repaired_into(&kernel, &skills, medium[:], goal(others[:], "example.thought"), terms) can Global{Read,Write})
+    return 25 if again.plan == null or again.requests != 0 or again.medium != null
+    # And no second one is founded where this one leads to the goal but the given type can't be led into it.
+    deaf: sview[1] = ["example.deaf"]
+    lost: KernelRepair = |kernel, skills|
+        try (repaired_into(&kernel, &skills, medium[:], goal(deaf[:], "example.thought"), terms) can Global{Read,Write})
+    0 if lost.plan == null and lost.medium == null and lost.supplied.count == 0 and lost.requests > 0 else 26
+
+# Gives an expert that was not asked for.
+handler static Mistaken(skills: mutable Skills&) for ExpertSupply:
+    def supplied(kernel: mutable Kernel&, scope: Kernels::ScopeNumber, wanted: Kernels::Contract) -> ExpertNumber? error[KernelError] can[Global{Read,Write}]:
+        try (installed(kernel, skills, "example.other", ["example.other"], "example.another", Craft.Next, scope) can Global{Read,Write})
+
+    def worth(wanted: Kernels::Contract) -> f64:
+        0.0 / (wanted.inputs.count.f64() - 1.0)
+
+def is_refused(terms: RepairTerms, required: bool, reason: RepairError) -> bool can[Memory{Allocate,Release}, Abort.Panic, Global{Read,Write}]:
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    skills: mutable Skills = no_skills()
+    inputs: sview[1] = [Point]
+    first: i64[1] = [0]
+    can ExpertSupply with Mistaken(&skills):
+        catch (KernelRepairs::repaired(&kernel, Kernels::Goal{inputs: inputs[:], output: Word, required: first[0:(1 if required else 0)]}, terms) can Global{Read,Write}):
+            _: return false
+            RepairError.Another: return reason == RepairError.Another
+            RepairError.Rank: return reason == RepairError.Rank
+            RepairError.Required: return reason == RepairError.Required
+            error _: return false
+
+def refusals() -> i32 can[Memory{Allocate,Release}, Abort.Panic, Global{Read,Write}]:
+    can Global{Read,Write}:
+        return 30 if not is_refused(RepairTerms{}, false, RepairError.Another)
+        return 31 if not is_refused(RepairTerms{ranked: true}, false, RepairError.Rank)
+        return 32 if not is_refused(RepairTerms{missing: 2}, true, RepairError.Required)
+        0
+
+# The place of the last question whose answer has this type.
+def place_of(offers: view[OfferedGoal], output: sview) -> usize? can[Abort.Panic]:
+    for place, offer in offers.enumerate() |last: usize? = null| -> last:
+        last <- place if offer.output[:].sview() == output
+
+# What can be asked with what there is, and the plan that asks a certain one.
+def offers() -> i32 error[KernelError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    skills: mutable Skills = no_skills()
+    dear, cheap = |kernel, skills|
+        dear: ExpertNumber = try (Kernels::install_own(&kernel, Kernels::OwnExpert{identity: "example.dear", version: "1", inputs: ["a"], output: "b", cost: 5.0, effects: []}) can Global{Read,Write})
+        _ = try (installed(&kernel, &skills, "example.both", ["?x", "a"], "?x", Craft.Next) can Global{Read,Write})
+        cheap: ExpertNumber = try (Kernels::install_own(&kernel, Kernels::OwnExpert{identity: "example.cheap", version: "1", inputs: ["a"], output: "b", effects: []}) can Global{Read,Write})
+        (dear, cheap)
+    types: sview[3] = ["a", "c", "a"]
+    found: darray[OfferedGoal] = |kernel|
+        try (OfferedGoals::offered(&kernel, types[:]) can Global{Read,Write})
+    # Each of the two that take an `a` with either, and the third with any type and either `a`.
+    return 40 if found.count != 2 + 2 + 6
+    few: darray[OfferedGoal] = |kernel|
+        try (OfferedGoals::offered(&kernel, types[:], most: 3) can Global{Read,Write})
+    return 41 if few.count != 3
+    place: usize = get place_of(found[:], "c") else return 42
+    offer: OfferedGoal = found[place]
+    return 43 if offer.expert.number != 1 or offer.inputs[0] != 1 or offer.inputs[1] != 2
+    plan: Kernels::PlanNumber = |kernel|
+        get (try (OfferedGoals::plan(&kernel, types[:], offer) can Global{Read,Write})) else return 44
+    bytes: u8[3] = [1, 2, 3]
+    have: Kernels::Value[3] = [Kernels::Value{type_name: "a", bytes: bytes[0:1]}, Kernels::Value{type_name: "c", bytes: bytes[1:2]}, Kernels::Value{type_name: "a", bytes: bytes[2:3]}]
+    given: darray[Kernels::Value] = OfferedGoals::values(have[:], offer)
+    return 45 if not (said(&kernel, &skills, plan, given[:], bytes[2:3]) can Global{Read,Write})
+    same: darray[ExpertNumber] = try OfferedGoals::experts(&kernel, types[0:1], "b")
+    0 if same.count == 2 and same[0].number == cheap.number and same[1].number == dear.number else 46
+
+def stepped(process: mutable PlanProcess&, kernel: Kernel&, skills: Skills&, event: u8) -> bool can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    bytes: u8[1] = [event]
+    events: view[u8][1] = [bytes[:]]
+    can OwnExperts with WithSkills(skills):
+        catch (PlanProcesses::step_with(process, kernel, events[:], Allowance{calls: 1}) can Global{Read,Write}):
+            _: return true
+            error _: return false
+
+def is_unfit(kernel: Kernel&, plan: Kernels::PlanNumber, state: Kernels::Value, events: view[sview]) -> bool can[Memory.Allocate, Abort.Panic]:
+    catch PlanProcesses::started(kernel, plan, state, events):
+        _: false
+        ProcessError.Unfit: true
+        error _: false
+
+# A count that is carried on, kept as bytes and carried on again.
+def carries_on() -> i32 error[KernelError, ProcessError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    skills: mutable Skills = no_skills()
+    inputs: sview[2] = ["example.count", "example.more"]
+    plan: Kernels::PlanNumber = |kernel, skills|
+        _ = try (installed(&kernel, &skills, "example.counter", ["example.count", "example.more"], "example.count", Craft.Count) can Global{Read,Write})
+        first: i64[2] = [0, 1]
+        get (try (Kernels::plan(&kernel, Kernels::Goal{inputs: inputs[:], output: "example.count", required: first[:]}) can Global{Read,Write})) else return 50
+    nought: u8[1] = [0]
+    start: Kernels::Value = Kernels::Value{type_name: "example.count", bytes: nought[:]}
+    # The plan takes an event as well.
+    return 51 if not is_unfit(&kernel, plan, start, inputs[0:0])
+    process: mutable PlanProcess = try PlanProcesses::started(&kernel, plan, start, inputs[1:2])
+    can Global{Read,Write}:
+        return 52 if not stepped(&process, &kernel, &skills, 3) or not stepped(&process, &kernel, &skills, 4)
+        # Too much: the count stays.
+        return 53 if stepped(&process, &kernel, &skills, 200) or PlanProcesses::state(&process).bytes[0] != 7 or PlanProcesses::steps(&process) != 2
+    image: darray[u8] = PlanProcesses::saved(&process)
+    again: mutable PlanProcess = try PlanProcesses::resumed(&kernel, plan, image[:])
+    return 54 if not (stepped(&again, &kernel, &skills, 5) can Global{Read,Write}) or PlanProcesses::state(&again).bytes[0] != 12 or PlanProcesses::steps(&again) != 3
+    return 55 if PlanProcesses::state(&process).bytes[0] != 7
+    0 if all changed in 0..<image.count where is_damaged(&kernel, plan, [(byte ^ 1 if place == changed else byte) for place, byte in image.enumerate()]) else 56
+
+def is_damaged(kernel: Kernel&, plan: Kernels::PlanNumber, image: darray[u8]) -> bool can[Memory.Allocate, Abort.Panic]:
+    catch PlanProcesses::resumed(kernel, plan, image[:]):
+        _: false
+        error _: true
+
+def main() -> i32 can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        for check in 0..<6:
+            code: i32 = try checked(check) else 99
+            return code if code != 0
+        0
+
+def checked(check: i64) -> i32 error[KernelError, RepairError, ProcessError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        when check:
+            0 -> try learns(false)
+            1 -> try learns(true)
+            2 -> try shares_a_medium()
+            3 -> refusals()
+            4 -> try offers()
+            _ -> try carries_on()

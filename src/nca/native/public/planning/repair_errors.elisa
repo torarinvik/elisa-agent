@@ -1,0 +1,13 @@
+"""
+Why a repair stops (`kernel_repairs.elisa`), which gets the experts that a library lacks for a goal.
+"""
+
+error RepairError:
+    # Inputs that must be used go with a single missing expert and no medium.
+    Required
+    # A worth is not a finite number, or there is not one for each contract.
+    Rank
+    # The expert installed first has another contract than the one wanted, or none was installed.
+    Another
+    # The host answers what was not asked.
+    Unasked

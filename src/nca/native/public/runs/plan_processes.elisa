@@ -1,0 +1,119 @@
+"""
+A state that a plan of a `Kernel` carries on from event to event (THEORY §31.6), such as a game, a draft or a reading in progress.
+The plan takes the state first and then what happens, and gives the next state.
+
+    process: mutable PlanProcess = try PlanProcesses::started(&kernel, plan, Kernels::Value{type_name: "example.board", bytes: board}, events[:])
+    said: Kernels::Answer = try PlanProcesses::step(&process, &kernel, [move_made][:], Allowance{calls: 100})
+    ... PlanProcesses::state(&process) ...
+    image: darray[u8] = PlanProcesses::saved(&process)
+
+Each step has the allowance to itself. One that stops on the way leaves the state as it was, and what its experts did outside is not
+undone. The plan stays the one that the process was started with, whatever is installed since. A program that wants another opens
+the saved process with it. `saved` has the state, the types and how many steps there were, but not the plan, which belongs to a
+kernel.
+"""
+include "../kernel.elisa"
+include "../internal/keeping.elisa"
+
+error ProcessError:
+    # The kernel has no such plan.
+    Unknown
+    # The plan does not take such a state and events of these types, or gives something else.
+    Unfit
+    # The bytes hold no process.
+    Damaged
+
+struct PlanProcess:
+    memory: owned region
+    held: mutable ProcessState @memory
+
+# The types of the state and of each event, the state as it is now, and how many steps led to it.
+struct ProcessState:
+    plan: Kernels::PlanNumber
+    type_name: darray[u8]
+    events: darray[darray[u8]]
+    bytes: mutable darray[u8]
+    steps: mutable i64
+
+module PlanProcesses:
+    public:
+        # A process that starts from this state. The plan has to take the state and then an event of each type, and to give a state.
+        def started(kernel: Kernel&, plan: Kernels::PlanNumber, state: Kernels::Value, events: view[sview]) -> PlanProcess error[ProcessError] can[Memory.Allocate, Abort.Panic]:
+            first: ProcessState = ProcessState{plan: plan, type_name: state.type_name[:].clone(), events: [event[:].clone() for event in events], bytes: state.bytes.clone(), steps: 0}
+            try fits(kernel, &first)
+            begun(first)
+
+        # The state now. The next step changes it.
+        def state[@storage](process: PlanProcess& @storage) -> Kernels::Value @storage:
+            Kernels::Value{type_name: process.held.type_name[:].sview(), bytes: process.held.bytes[:]}
+
+        def steps(process: PlanProcess&) -> i64:
+            process.held.steps
+
+        # Carries the state on by what happened, an event of each type. The answer has the new state, and what the step spent.
+        def step(process: mutable PlanProcess&, kernel: Kernel&, events: view[view[u8]], allowed: Allowance, granted: Kernels::Granted = Kernels::Granted.Everything) -> Kernels::Answer error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            answer: Kernels::Answer =
+                given: darray[Kernels::Value] = try given_to(&process.held, events)
+                try (Kernels::run(kernel, process.held.plan, given[:], allowed, granted) can Global{Read,Write})
+            carried_on(&process.held, answer.bytes[:])
+            answer
+
+        # The same where some experts are the program's own, which handles `OwnExperts`.
+        def step_with(process: mutable PlanProcess&, kernel: Kernel&, events: view[view[u8]], allowed: Allowance, granted: Kernels::Granted = Kernels::Granted.Everything) -> Kernels::Answer error[KernelError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            answer: Kernels::Answer =
+                given: darray[Kernels::Value] = try given_to(&process.held, events)
+                try (Kernels::run_with(kernel, process.held.plan, given[:], allowed, granted) can Global{Read,Write})
+            carried_on(&process.held, answer.bytes[:])
+            answer
+
+        def saved(process: PlanProcess&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            names: darray[u8] =
+                head: darray[u8] = LearnerBytes::with_number(LearnerBytes::with_number([], Format), process.held.steps)
+                for event in process.held.events |written: darray[u8] = LearnerBytes::with_number(LearnerBytes::with_flags(head, process.held.type_name[:]), process.held.events.count.i64())| -> written:
+                    written <- LearnerBytes::with_flags(written, event[:])
+            LearnerBytes::sealed(LearnerBytes::with_flags(names, process.held.bytes[:]))
+
+        # The process that such bytes hold, carried on by a plan of this kernel.
+        def resumed(kernel: Kernel&, plan: Kernels::PlanNumber, image: view[u8]) -> PlanProcess error[ProcessError] can[Memory.Allocate, Abort.Panic]:
+            raise ProcessError.Damaged if not LearnerBytes::undamaged(image)
+            kept: ProcessState = try read(plan, LearnerBytes::body(image)) else raise ProcessError.Damaged
+            try fits(kernel, &kept)
+            begun(kept)
+
+    private:
+        # "PROCESS" with the format's number.
+        const Format: i64 = 0x01535345434F5250
+
+        # Whether a plan of the kernel can carry on such a state.
+        def fits(kernel: Kernel&, state: ProcessState&) -> void error[ProcessError] can[Memory.Allocate, Abort.Panic]:
+            raise ProcessError.Unknown if not KernelLibrary::has_plan(&kernel.held, state.plan)
+            inputs: mutable darray[sview] = [state.type_name[:].sview()]
+            inputs.extend([event[:].sview() for event in state.events])
+            raise ProcessError.Unfit if not KernelLibrary::takes(&kernel.held, state.plan, inputs[:], state.type_name[:].sview())
+
+        def begun(state: ProcessState) -> PlanProcess can[Memory.Allocate, Abort.Panic]:
+            region memory(4096)
+            PlanProcess{memory: move memory, held: state.clone()}
+
+        def given_to[@storage](held: ProcessState& @storage, events: view[view[u8]] @storage) -> darray[Kernels::Value] @storage error[KernelError] can[Memory.Allocate, Abort.Panic]:
+            raise KernelError.Input if events.len != held.events.count
+            for place, event in events.enumerate() |given: darray[Kernels::Value] = [Kernels::Value{type_name: held.type_name[:].sview(), bytes: held.bytes[:]}]| -> given:
+                given <- given.push(Kernels::Value{type_name: held.events[place][:].sview(), bytes: event})
+
+        def carried_on(held: mutable ProcessState&, bytes: view[u8]) -> void can[Memory.Allocate, Abort.Panic]:
+            held.bytes.resize(bytes.len)
+            held.bytes[:] <- bytes
+            held.steps <- held.steps + 1
+
+        def read(plan: Kernels::PlanNumber, body: view[u8]) -> ProcessState error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            place: mutable usize = 0
+            steps: i64 = |place|
+                raise SavedLearnerError.Damaged if (try LearnerBytes::number_at(body, &place)) != Format
+                try LearnerBytes::number_at(body, &place)
+            type_name: darray[u8] = try LearnerBytes::flags_at(body, &place)
+            events: darray[darray[u8]] = |place|
+                for _ in 0..<try LearnerBytes::number_at(body, &place) |place, events: darray[darray[u8]] = []| -> events:
+                    events <- events.push(try LearnerBytes::flags_at(body, &place))
+            bytes: darray[u8] = try LearnerBytes::flags_at(body, &place)
+            raise SavedLearnerError.Damaged if place != body.len or steps < 0
+            ProcessState{plan: plan, type_name: type_name, events: events, bytes: bytes, steps: steps}
