@@ -7,8 +7,7 @@ the best value found and the value of the choice that each depth would have made
 `depths_resume` takes over what was learned of a context before, and `depths_read` reads it: how many choices were made and
 the loss of each depth, -1 where there is none.
 """
-include "../../horizon.elisa.inc"
-include "../../planning_parts/learned_depths.elisa.inc"
+include "../../public/planning/learned_depths.elisa"
 
 module DepthsInterface:
     private:
@@ -24,7 +23,7 @@ module DepthsInterface:
     public:
         def open(depths: view[i64], costs: view[f64], rate: f64, settle: i64, check: i64, handle: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if handle.len != 1
-            catch LearningDepths::opened(depths, costs, rate, settle, check):
+            catch LearningDepths::opened(depths, costs, DepthRule{rate: rate, settle: settle, check: check}):
                 made: Handles::settled[LearnedDepths](move made, handle)
                 error reason: status(reason)
 
@@ -52,9 +51,12 @@ module DepthsInterface:
 
         def read(handle: uintptr, context: i64, made: mutable view[i64], losses: mutable view[f64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
             return Shape if handle == 0 or made.len != 1
-            made[0] <- catch LearningDepths::state(Handles::at[LearnedDepths](handle), context, losses):
-                count: count
+            found: DepthRecord = catch LearningDepths::state(Handles::at[LearnedDepths](handle), context):
+                record: record
                 error reason: return status(reason)
+            return status(HorizonError.InvalidEpisode) if losses.len != found.losses.count
+            made[0] <- found.made
+            losses[:] <- found.losses
             Success
 
 export fn elisa_agent_depths_open(depths: view[i64], costs: view[f64], rate: f64, settle: i64, check: i64, handle: mutable view[uintptr]) -> i32 = DepthsInterface::open

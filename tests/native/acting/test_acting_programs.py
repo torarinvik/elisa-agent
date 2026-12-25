@@ -87,5 +87,6 @@ def test_worlds_match_the_reference(tmp_path: Path, level: str) -> None:
 
 
 @pytest.mark.parametrize("level", LEVELS)
-def test_program(tmp_path: Path, level: str) -> None:
-    assert subprocess.run([built("maze", level, tmp_path)], timeout=20).returncode == 0
+@pytest.mark.parametrize("source", ("depths", "maze"))
+def test_program(tmp_path: Path, source: str, level: str) -> None:
+    assert subprocess.run([built(source, level, tmp_path)], timeout=20).returncode == 0

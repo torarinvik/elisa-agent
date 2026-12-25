@@ -1,0 +1,17 @@
+"""
+What the choice of how far to look ahead speaks of (THEORY §89.5): `learned_depths.elisa` and `adaptive_plans.elisa`.
+"""
+error HorizonError:
+    # The depths do not rise, or a cost, a loss or the rule is outside what it may be.
+    InvalidModel
+    # The context is not there, or the values do not fit the depths or exceed the best.
+    InvalidEpisode
+    # So many choices were made in a context that they can't be counted on.
+    CounterExhausted
+
+struct DepthRule:
+    # What the newest loss counts for in the running mean.
+    rate: f64 = 0.1
+    # The deepest is looked to for the first `settle` choices in a context and every `check`-th after.
+    settle: i64 = 5
+    check: i64 = 10

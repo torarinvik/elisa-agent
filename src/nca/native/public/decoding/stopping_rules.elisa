@@ -3,8 +3,15 @@ When refining stops paying, learned from runs of it (THEORY §22.4), and which o
 
 States are put into bins by the decimal logarithm of their bound over the target. A rule abstains in a bin where the runs
 that came through it and answered are fewer than its weight times what they still spent.
+
+    rule: StoppingRule = try Stopping::fitted(StoppingWay{target: 0.05}, states[:], ends[:], answered[:], costs[:])
+    if Stopping::stops(&rule, RefiningState{bound: state.bound, open_charge: state.open, cost: state.spent}): ...
+
+A program asks this in the operation `stops` of its handler for `ClimbHost` (`ladder_climbs.elisa`), and gathers the states of
+runs to learn from in `reached`. `StoppingRuleImages` keeps a rule as bytes.
 """
-include "../evidence/dyadics.elisa.inc"
+include "../internal/case_tests.elisa"
+include "../internal/keeping.elisa"
 
 extern log10(value: f64) -> f64
 extern rint(value: f64) -> f64
@@ -21,10 +28,12 @@ struct RefiningState layout(c):
 
 struct StoppingWay:
     target: f64
-    weight: f64
-    width: f64
+    # How many answers a unit of cost has to bring.
+    weight: f64 = 1.0
+    # How wide a bin is, in powers of ten.
+    width: f64 = 0.25
     # Whether bins are split by the share of the bound that open items have.
-    by_charge: bool
+    by_charge: bool = false
 
 struct StoppingBin:
     bound: f64
@@ -129,6 +138,45 @@ module Stopping:
         def stops(rule: StoppingRule&, state: RefiningState) -> bool can[Abort.Panic]:
             place: i64 = held_place(rule, key(rule.way, state))
             place >= 0 and rule.bins[place].answered < rule.way.weight * rule.bins[place].remaining
+
+"""
+A rule as bytes, to be kept and opened again.
+"""
+module StoppingRuleImages:
+    private:
+        # "STOPPING" with the format's number in place of the last letter.
+        const Format: i64 = 0x014E4950504F5453
+
+        def read(image: view[u8]) -> StoppingRule error[PolicyError, SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            raise SavedLearnerError.Damaged if not LearnerBytes::undamaged(image)
+            try read_whole(LearnerBytes::body(image))
+
+        def read_whole(body: view[u8]) -> StoppingRule error[PolicyError, SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            opened, bins, end =
+                place: mutable usize = 0
+                way: StoppingWay =
+                    head: darray[i64] = try LearnerBytes::numbers_at(body, &place)
+                    terms: darray[f64] = try KeptNumbers::at(body, &place)
+                    raise SavedLearnerError.Damaged if head.count != 2 or terms.count != 3 or head[0] != Format
+                    StoppingWay{target: terms[0], weight: terms[1], width: terms[2], by_charge: head[1] != 0}
+                bins: darray[f64] = try KeptNumbers::at(body, &place)
+                (try Stopping::opened(way), bins, place)
+            raise SavedLearnerError.Damaged if end != body.len or bins.count % 4 != 0
+            for bin in 0..<bins.count / 4 |rule: StoppingRule = move opened| -> move rule:
+                rule.bins.push(StoppingBin{bound: bins[4 * bin], share: bins[4 * bin + 1], answered: bins[4 * bin + 2], remaining: bins[4 * bin + 3]})
+
+    public:
+        def saved(rule: StoppingRule&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            head: i64[2] = [Format, LearnerBytes::flag(rule.way.by_charge)]
+            terms: f64[3] = [rule.way.target, rule.way.weight, rule.way.width]
+            bins: darray[f64] = [number for bin in rule.bins for number in [bin.bound, bin.share, bin.answered, bin.remaining]]
+            LearnerBytes::sealed(KeptNumbers::written(KeptNumbers::written(LearnerBytes::with_numbers([], head[:]), terms[:]), bins[:]))
+
+        # A rule from its bytes, or null where these are none or have changed.
+        def opened(image: view[u8]) -> StoppingRule? can[Memory.Allocate, Abort.Panic]:
+            catch read(image):
+                rule: move rule
+                error _: null
 
 module RefiningOrder:
     private:

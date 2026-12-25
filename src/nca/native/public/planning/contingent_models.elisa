@@ -152,6 +152,18 @@ module ContingentModels:
                 policy: policy
                 error reason: raise refusal(reason)
 
+        # What to believe once an action was taken and an observation came, which has to have a chance.
+        def belief_after(model: ContingentModel&, belief: view[f64], action: i64, seen: i64) -> darray[f64] error[ModelError] can[Memory.Allocate, Abort.Panic]:
+            raise ModelError.Model if action < 0 or action >= model.terms.actions or seen < 0
+            raise ModelError.Belief if belief.len.i64() != model.terms.states or (any weight in belief where not (weight >= 0.0 and weight - weight == 0.0))
+            # The search reads its numbers without a check of its own here.
+            _ = try decide(model, belief, 0, SearchLimits{})
+            rows: mutable darray[f64] = belief.clone()
+            rows.extend([0.0 for _ in belief])
+            catch BranchSearch::revise(model.terms.actions, action, seen, model.ends[:], model.targets[:], model.observations[:], model.probabilities[:], rows[:]):
+                _: rows[0:belief.len].clone()
+                error reason: raise refusal(reason)
+
         # What a plan does once these were observed one after another, or null where it has ended or did not foresee them.
         def action_after(policy: BranchPolicy&, seen: view[i64]) -> i64? error[ModelError] can[Abort.Panic]:
             ends: i64[1] = [seen.len.i64()]
