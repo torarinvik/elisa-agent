@@ -1,0 +1,78 @@
+"""
+Choosing among a program's hypotheses by what they answer on cases (THEORY §50.10).
+
+A table of behaviours keeps one hypothesis of each class that answers alike on a pool of inputs. A goal narrows such a
+table on its own cases, and one whose label matches no class lies outside of it.
+"""
+include "../internal/planning/numbered_rows.elisa"
+include "../learned/value_keys.elisa"
+
+error NarrowingError:
+    # The pool is empty, or a behaviour has not an answer for each input of it.
+    Malformed
+    # The program can't go on.
+    Stopped
+
+# Keys of one case are compared with one another only.
+effect NarrowingHost:
+    # The key of a case's label, which is asked for before any hypothesis answers the case.
+    def label(case: usize) -> ValueKey error[NarrowingError]
+
+    def answer(hypothesis: usize, case: usize) -> ValueKey error[NarrowingError]
+
+# The classes of behaviour met on a pool of this size.
+struct BehaviourClasses:
+    memory: owned region
+    width: usize
+    behaviours: mutable WordTable @memory
+
+struct Narrowed:
+    # The first hypothesis that agrees with the cases read, or null.
+    hypothesis: usize?
+    labels: usize
+    evaluations: usize
+
+module Narrowings:
+    private:
+        # Keeps the hypotheses that answer as the label does.
+        def keep_agreeing(remaining: mutable darray[usize]&, case: usize, label: ValueKey) -> void error[NarrowingError] can[NarrowingHost, Memory.Allocate, Abort.Panic]:
+            kept: usize =
+                for place in 0..<remaining.count |remaining, kept: usize = 0| -> kept:
+                    if (try NarrowingHost.answer(remaining[place], case)).number == label.number:
+                        remaining[kept] <- remaining[place]
+                        kept <- kept + 1
+            remaining.resize(kept)
+
+    public:
+        def classes(width: usize) -> BehaviourClasses error[NarrowingError] can[Memory.Allocate, Abort.Panic]:
+            raise NarrowingError.Malformed if width == 0
+            region memory(4096)
+            BehaviourClasses{memory: move memory, width: width, behaviours: WordTables::empty()}
+
+        # Whether a behaviour, the key of the answer on each input of the pool, is a new class, which is then kept.
+        def add(classes: mutable BehaviourClasses&, behaviour: view[ValueKey]) -> bool error[NarrowingError] can[Memory.Allocate, Abort.Panic]:
+            raise NarrowingError.Malformed if behaviour.len != classes.width
+            words: darray[i64] = [key.number.i64() for key in behaviour]
+            WordTables::count(&classes.behaviours) == WordTables::intern(&classes.behaviours, words[:])
+
+        def count(classes: BehaviourClasses&) -> usize:
+            WordTables::count(&classes.behaviours).usize()
+
+        # The answers of a class, by its number in the order in which the classes were met.
+        def behaviour(classes: BehaviourClasses&, number: usize) -> darray[ValueKey] error[NarrowingError] can[Memory.Allocate, Abort.Panic]:
+            raise NarrowingError.Malformed if number >= count(classes)
+            [ValueKey{number: word.usize()} for word in WordTables::entry(&classes.behaviours, number.i64())]
+
+        # Reads cases in turn as long as more than one hypothesis agrees with all of them, but at least one.
+        def narrowed(hypotheses: usize, cases: usize) -> Narrowed error[NarrowingError] can[NarrowingHost, Memory.Allocate, Abort.Panic]:
+            remaining: mutable darray[usize] = [hypothesis for hypothesis in 0..<hypotheses]
+            for case in 0..<cases |remaining, labels: usize = 0, evaluations: usize = 0| -> Narrowed{hypothesis: first_of(remaining[:]), labels: labels, evaluations: evaluations}:
+                break if remaining.count <= 1 and labels > 0
+                label: ValueKey = try NarrowingHost.label(case)
+                labels <- labels + 1
+                evaluations <- evaluations + remaining.count
+                try keep_agreeing(&remaining, case, label)
+
+        def first_of(hypotheses: view[usize]) -> usize? can[Abort.Panic]:
+            return null if hypotheses.len == 0
+            hypotheses[0]

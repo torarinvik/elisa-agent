@@ -1,8 +1,8 @@
 """
 Hypotheses that are functions of a Python caller, asked here one after another. Answers are numbered, equal ones alike.
 """
-include "./agreeing.elisa.inc"
-include "./subjects.elisa.inc"
+include "../public/searching/agreeing_hypotheses.elisa"
+include "../public/searching/narrowing.elisa"
 include "../credit/calls.elisa.inc"
 
 extern PyObject_RichCompareBool(left: py::Object, right: py::Object, operation: i32) -> i32
@@ -96,20 +96,19 @@ module PythonSubjects:
             raise NumberingError.Raised if PyList_Append(firsts, answer) != 0
 
     public:
-        # Whether a hypothesis answers as was observed: 1 or 0, as where it gives no answer.
-        def agrees(caller: py::Object, family: i64, part: i64, case: i64) -> i64 error[NumberingError]:
+        # Whether a hypothesis answers as was observed. One that gives no answer does not.
+        def agrees(caller: py::Object, family: i64, part: i64, case: i64) -> bool error[NumberingError]:
             cases: py::Object = try held(caller, AgreeingHeld.Cases.i64())
             one: py::Object = try PythonValues::item(cases, case.isize())
             catch said(caller, part, (try PythonValues::item(one, 0))):
                 answer:
                     defer block:
                         Py_DecRef(answer)
-                    different: bool = try differs(answer, (try observed(caller, family, one)))
-                    0 if different else 1
+                    not try differs(answer, (try observed(caller, family, one)))
                 error reason:
                     raise reason if PyErr_ExceptionMatches(try held(caller, AgreeingHeld.Unresolved.i64())) == 0
                     PyErr_Clear()
-                    0
+                    false
 
         # The number of what a hypothesis answers on an input.
         def answer(caller: py::Object, family: i64, part: i64, input: i64) -> i64 error[NumberingError]:
@@ -137,50 +136,52 @@ module PythonSubjects:
             key: py::Object = try held(caller, NarrowingHeld.Key.i64())
             PythonGoal{hypotheses: hypotheses, cases: cases, run: run, key: key, held: (try held(caller, NarrowingHeld.Label.i64())), label: key, input: key}
 
-        # Keeps the key of the label of a case, and answers with the number of what agrees with it.
-        def labelled(goal: mutable PythonGoal&, case: i64) -> i64 error[NumberingError]:
+        # Keeps the key of the label of a case.
+        def labelled(goal: mutable PythonGoal&, case: i64) -> void error[NumberingError]:
             one: py::Object = try PythonValues::item(goal.cases, case.isize())
             goal.input <- try PythonValues::item(one, 0)
             goal.label <- get PyObject_CallOneArg(goal.key, (try PythonValues::item(one, 1))) else raise NumberingError.Raised
             raise NumberingError.Raised if PyList_SetItem(goal.held, 0, goal.label) != 0
-            Agreeing
 
-        # The number of what a hypothesis answers on a case, one for all that differ from its label, or that of the label for
-        # hypothesis -1, which is asked first.
-        def narrowed(goal: mutable PythonGoal&, subject: i64, case: i64) -> i64 error[NumberingError]:
-            return try labelled(goal, case) if subject < 0
-            answer: py::Object = try PythonCalls::called(goal.run, (try PythonCalls::listed(goal.hypotheses, subject)), goal.input)
+        # Whether a hypothesis answers the case in hand as its label does.
+        def agreeing(goal: PythonGoal&, hypothesis: i64) -> bool error[NumberingError]:
+            answer: py::Object = try PythonCalls::called(goal.run, (try PythonCalls::listed(goal.hypotheses, hypothesis)), goal.input)
             defer block:
                 Py_DecRef(answer)
             named: py::Object = get PyObject_CallOneArg(goal.key, answer) else raise NumberingError.Raised
             defer block:
                 Py_DecRef(named)
-            alike: bool = try equals(named, goal.label)
-            Agreeing if alike else Agreeing + 1
+            try equals(named, goal.label)
 
         # The numbers of the keys of a list of answers.
         def key_numbers(key: py::Object, answers: py::Object, numbers: py::Object) -> darray[i64] error[NumberingError] can[Memory.Allocate, Abort.Panic]:
             [try key_number(key, (try PythonCalls::listed(answers, at)), numbers) for at in 0..<PyList_Size(answers).i64()]
 
 # What a function raises ends the search.
-handler static AskedHypotheses(caller: py::Object) for AgreementCaller:
-    def agrees(family: i64, part: i64, case: i64) -> i64:
-        catch PythonSubjects::agrees(caller, family, part, case):
+handler static AskedHypotheses(caller: py::Object) for AgreementHost:
+    def agrees(family: usize, part: usize, case: usize) -> bool error[AgreementError]:
+        catch PythonSubjects::agrees(caller, family.i64(), part.i64(), case.i64()):
             told: told
-            error _: -1
+            error _: raise AgreementError.Stopped
 
-    def answer(family: i64, part: i64, input: i64) -> i64:
-        catch PythonSubjects::answer(caller, family, part, input):
-            number: number
-            error _: -1
+    def answer(family: usize, part: usize, input: usize) -> ValueKey error[AgreementError]:
+        catch PythonSubjects::answer(caller, family.i64(), part.i64(), input.i64()):
+            number: ValueKey{number: number.usize()}
+            error _: raise AgreementError.Stopped
 
     def begin() -> void:
         catch PythonSubjects::forget_answers(caller):
             _: pass
             error _: pass
 
-handler static AskedNarrowing(goal: mutable PythonGoal&) for SubjectCaller:
-    def ask(subject: i64, case: i64) -> i64:
-        catch PythonSubjects::narrowed(goal, subject, case):
-            number: number
-            error _: -1
+# The label of the case in hand has one key, and every answer that differs from it another.
+handler static AskedNarrowing(goal: mutable PythonGoal&) for NarrowingHost:
+    def label(case: usize) -> ValueKey error[NarrowingError]:
+        catch PythonSubjects::labelled(goal, case.i64()):
+            _: ValueKey{number: 0}
+            error _: raise NarrowingError.Stopped
+
+    def answer(hypothesis: usize, case: usize) -> ValueKey error[NarrowingError]:
+        catch PythonSubjects::agreeing(goal, hypothesis.i64()):
+            alike: ValueKey{number: 0 if alike else 1}
+            error _: raise NarrowingError.Stopped

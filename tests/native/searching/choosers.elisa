@@ -1,0 +1,147 @@
+"""
+Shares a budget among attempts, keeps the hypotheses that agree with what was observed and accounts for questions, without Python
+in the process. The exit code names the first thing that is not as it should be.
+"""
+include "searching/attempt_budgets.elisa"
+include "searching/agreeing_hypotheses.elisa"
+include "searching/narrowing.elisa"
+include "searching/question_accounts.elisa"
+
+# Family 0 has the numbers from 0 to 9 as slopes and family 1 those as offsets. A case is a point of 3x + 4, and the first family
+# is told how much this rises and the second where it begins. On an input the parts of each family answer by remainders.
+handler static Lines(modulus: usize, patience: usize, asked: mutable usize&) for AgreementHost:
+    def agrees(family: usize, part: usize, case: usize) -> bool error[AgreementError]:
+        raise AgreementError.Stopped if asked == patience
+        asked <- asked + 1
+        part * case == 3 * case if family == 0 else part - 10 == 4
+    def answer(family: usize, part: usize, input: usize) -> ValueKey error[AgreementError]:
+        ValueKey{number: 1000000 * (1 + (part * input) % modulus)}
+    def begin() -> void:
+        pass
+
+# Hypothesis `h` says whether a case is below `h`, and the labels are those of hypothesis 5.
+handler static Thresholds() for NarrowingHost:
+    def label(case: usize) -> ValueKey error[NarrowingError]:
+        ValueKey{number: 1 if case < 5 else 0}
+    def answer(hypothesis: usize, case: usize) -> ValueKey error[NarrowingError]:
+        ValueKey{number: 1 if case < hypothesis else 0}
+
+module Choosers:
+    private:
+        # Runs attempts that reach their goals after so much work, and gives the order in which they do.
+        def finished(needs: view[int], budget: usize, doubling: bool, total: mutable usize&) -> darray[usize] error[AttemptError] can[Memory.Allocate, Abort.Panic]:
+            shared: mutable SharedBudget = try SharedBudgets::opened(needs.len, budget, doubling)
+            order: darray[usize] =
+                while true |shared, order: darray[usize] = []| -> order:
+                    turn: AttemptTurn = get SharedBudgets::next(&shared) else break
+                    done: bool = needs[turn.attempt].usize() <= turn.limit
+                    try SharedBudgets::report(&shared, (needs[turn.attempt].usize() if done else turn.limit), done)
+                    order.push(turn.attempt) if done
+            total <- SharedBudgets::total(&shared)
+            order
+
+        def fitted(cases: usize, patience: usize, evaluations: mutable usize&) -> AgreeingParts error[AgreementError] can[Memory.Allocate, Abort.Panic]:
+            ends: usize[2] = [10, 20]
+            asked: mutable usize = 0
+            can AgreementHost with Lines(7, patience, &asked):
+                return try Agreements::fitted(ends[:], cases, evaluations)
+
+        def asked_about(ends: view[usize], inputs: usize) -> usize? error[AgreementError] can[Memory.Allocate, Abort.Panic]:
+            asked: mutable usize = 0
+            evaluations: mutable usize = 0
+            can AgreementHost with Lines(4, 0, &asked):
+                return try Agreements::question(ends, inputs, &evaluations)
+
+        def together(ends: view[usize], input: usize) -> bool can[Abort.Panic]:
+            asked: mutable usize = 0
+            evaluations: mutable usize = 0
+            can AgreementHost with Lines(4, 0, &asked):
+                catch Agreements::united(ends, input, &evaluations):
+                    _: return true
+                    error _: return false
+
+    public:
+        # The cheapest attempt is done first, whatever its place, and nothing is spent beyond the budget.
+        def doubled() -> bool can[Memory.Allocate, Abort.Panic]:
+            total: mutable usize = 0
+            order: darray[usize] = get finished([100, 3, 20][:], 1000, true, &total) else return false
+            order.count == 3 and order[0] == 1 and order[1] == 2 and order[2] == 0 and total == 123
+
+        def cut_short() -> bool can[Memory.Allocate, Abort.Panic]:
+            total: mutable usize = 0
+            order: darray[usize] = get finished([100, 3][:], 50, true, &total) else return false
+            order.count == 1 and order[0] == 1 and total == 50
+
+        def by_roots() -> bool can[Memory.Allocate, Abort.Panic]:
+            shares: darray[usize] =
+                goals: usize[3] = [1, 4, 9]
+                get SharedBudgets::by_roots(goals[:], 600) else return false
+            shares[0] == 100 and shares[1] == 200 and shares[2] == 300
+
+        def agreeing() -> bool can[Memory.Allocate, Abort.Panic]:
+            evaluations: mutable usize = 0
+            left: AgreeingParts = get fitted(2, 1000, &evaluations) else return false
+            left.parts.count == 2 and left.parts[0] == 3 and left.parts[1] == 14 and left.ends[0] == 1 and left.ends[1] == 2 and evaluations == 31
+
+        # What was asked for before the program gave up is counted.
+        def interrupted() -> bool can[Memory.Allocate, Abort.Panic]:
+            evaluations: mutable usize = 0
+            catch fitted(2, 7, &evaluations):
+                _: false
+                error reason: reason == AgreementError.Stopped and evaluations == 8
+
+        # There are more products than any machine number, and each has its parts.
+        def products() -> bool can[Memory.Allocate, Abort.Panic]:
+            ends: darray[usize] = [10 * (family + 1) for family in 0..<30]
+            many: BigInt = get Agreements::products(ends[:]) else return false
+            last: darray[usize] = get Agreements::product(ends[:], many - BigInt(1)) else return false
+            some: darray[usize] = get Agreements::product(ends[:], BigInt(42)) else return false
+            many > (BigInt(1) << 99) and some[29] == 292 and some[28] == 284 and some[0] == 0 and not any family in 0..<30 where last[family] != ends[family] - 1
+
+        # On input 1 four parts give four answers, on input 2 two and on input 0 one.
+        def questions() -> bool can[Memory.Allocate, Abort.Panic]:
+            ends: usize[1] = [4]
+            input: usize? = get asked_about(ends[:], 3) else return false
+            nothing: usize? = get asked_about(ends[:], 1) else return false
+            is_number(input, 1) and nothing is null and together(ends[:], 0) and not together(ends[:], 2)
+
+        def narrowed() -> bool can[Memory.Allocate, Abort.Panic]:
+            can NarrowingHost with Thresholds():
+                catch Narrowings::narrowed(9, 20):
+                    found: return is_number(found.hypothesis, 5) and found.labels == 6 and found.evaluations == 9 + 8 + 7 + 6 + 5 + 4
+                    error _: return false
+
+        def classes() -> bool can[Memory.Allocate, Abort.Panic]:
+            behaviours: darray[ValueKey] = [ValueKey{number: 900000000000 + number} for number in 0..<3]
+            kept: mutable BehaviourClasses = get Narrowings::classes(3) else return false
+            first: bool = get Narrowings::add(&kept, behaviours[:]) else return false
+            second: bool = get Narrowings::add(&kept, behaviours[:]) else return false
+            known: darray[ValueKey] = get Narrowings::behaviour(&kept, 0) else return false
+            first and not second and Narrowings::count(&kept) == 1 and known[2].number == 900000000002
+
+        # Of six questions, of which two are the same and two have no key, five are asked. A second batch finds an answer there.
+        def accounts() -> bool can[Memory.Allocate, Abort.Panic]:
+            account: mutable QuestionAccount = QuestionAccounts::opened(5)
+            questions: darray[ValueKey?] = [keyed(3), keyed(3), null, null, keyed(8), keyed(9)]
+            batch: mutable QuestionBatch = get QuestionAccounts::begun(&account, questions[:]) else return false
+            return false if QuestionAccounts::begun(&account, questions[2:3]) is not null
+            while QuestionAccounts::next(&account, &batch) is place |account, batch|:
+                QuestionAccounts::answered(&account, &batch, 70 + place)
+            answers: darray[usize?] = QuestionAccounts::answers(&batch)
+            known: mutable QuestionBatch = get QuestionAccounts::begun(&account, questions[4:5]) else return false
+            nothing: usize? = QuestionAccounts::next(&account, &known)
+            QuestionAccounts::asked(&account) == 5 and QuestionAccounts::reserved(&account) == 0 and is_number(answers[1], 70) and is_number(answers[5], 75) and nothing is null and is_number(QuestionAccounts::answers(&known)[0], 74)
+
+        def is_number(answer: usize?, wanted: usize) -> bool:
+            known: usize = get answer else return false
+            known == wanted
+
+        def keyed(number: usize) -> ValueKey?:
+            ValueKey{number: number}
+
+def main() -> i32:
+    checks: darray[bool] = [
+        Choosers::doubled(), Choosers::cut_short(), Choosers::by_roots(), Choosers::agreeing(), Choosers::interrupted(), Choosers::products(),
+        Choosers::questions(), Choosers::narrowed(), Choosers::classes(), Choosers::accounts()
+    ]
+    (place.i32() + 1 if found == 0 and not right else found for place, right in checks.enumerate() with found: i32 = 0)

@@ -1,0 +1,109 @@
+"""
+What a search for a route by the suggestions of witnesses works with and asks its program for (`route_proposals.elisa`).
+
+Goals have numbers: 0 is what is searched for, and those that a witness suggests are numbered on from the number that the search
+names, so that the goals from there on are forgotten. Types have numbers too, and `named` says what each is called before it is
+used.
+"""
+
+error ProposalError:
+    # A contract, a type or a request that cannot be read.
+    Malformed
+    # Goals nest deeper than the search may, or are of types too large to go on from.
+    Nested
+    # The program ended the search, or answered what was not asked.
+    Stopped
+
+const enum WitnessKind of u8:
+    # The expert is only applied to inputs.
+    Missing = 0
+    Silent = 1
+    # It may ask questions before it suggests anything.
+    Asking = 2
+
+# An expert to compose. Its contract is written as for the planner: `(?a -> ?b) seq[?a] -> seq[?b]`.
+struct ProposalExpert:
+    contract: sview
+    witness: WitnessKind = WitnessKind.Missing
+
+# What a route is searched for: a contract like `a seq[b] -> c`, how many examples it has, a number that is the same for goals with
+# the same examples if there is one, and the places of the inputs that the route has to use.
+struct RouteGoal:
+    request: view[u8]
+    examples: usize
+    key: usize? = null
+    required: view[usize] = []
+
+struct ProposalLimits:
+    # How deep suggestions may go, what may be spent, and how many goals may nest, each with about 2 KB of stack.
+    fuel: usize = 4
+    expansions: usize = 10000
+    nested: usize = 64
+    # Whether the program has hints, wants to be asked before anything is spent, and answers witnesses' questions.
+    hinted: bool = false
+    charged: bool = false
+    questions: bool = false
+
+# An expert at chosen types: the number of one for each variable of its contract, in the order of their names.
+struct ChosenExpert:
+    expert: usize
+    types: view[i64]
+
+# Where a witness is asked: within how many others, and the number that the first goal of its next suggestion has.
+struct WitnessPlace:
+    level: usize
+    first_goal: usize
+
+# A goal of a suggestion. Its type follows from the expert.
+struct SuggestedGoal:
+    examples: usize
+    key: usize? = null
+    required: darray[usize]
+
+# What a witness did in a step.
+const enum WitnessMove of i64:
+    Ended = 0
+    # It suggested goals, one for each input of the expert and then one for each slot.
+    Suggested = 1
+    Progressed = 2
+    Asked = 3
+
+# What became of the question that a witness asked in its last step.
+const enum WitnessReply of i64:
+    Unasked = 0
+    Answered = 1
+    Refused = 2
+
+# A route of the program's own: whether it has the goal's type, and the places of the inputs that it uses.
+struct OwnRoute:
+    fits: bool
+    used: darray[usize]
+
+enum SearchProgress:
+    Expansions(spent: usize)
+    Evaluations(spent: usize)
+    # How many experts are being asked for suggestions within each other.
+    Depth(experts: usize)
+    Asking(level: usize, expert: usize)
+
+# A program with experts, their witnesses, and the goals with their examples.
+effect RouteProposer:
+    # Whether one more evaluation or expansion may be spent. Asked only where the limits say so, as with `hint` and `answer`.
+    def charge(evaluation: bool) -> bool error[ProposalError]
+    # Whether a route answers an example of a goal. `RouteProposals::steps` takes the route apart.
+    def evaluate(goal: usize, example: usize, route: view[i64]) -> bool error[ProposalError]
+    # Begins the hints for an expert, of which `hint` takes the next, or says that there is none.
+    def begin_hints(goal: usize, level: usize, chosen: ChosenExpert) -> void error[ProposalError]
+    def hint(level: usize) -> bool error[ProposalError]
+    # Begins the witness of an expert, with the hint in hand or without one, and takes a step. A suggestion is added to `goals`.
+    def suggest(place: WitnessPlace, goal: usize, chosen: ChosenExpert, hinted: bool, goals: mutable darray[SuggestedGoal]&) -> WitnessMove error[ProposalError]
+    def proceed(place: WitnessPlace, reply: WitnessReply, goals: mutable darray[SuggestedGoal]&) -> WitnessMove error[ProposalError]
+    # Whether what the witness of a level asked for a goal is answered.
+    def answer(level: usize, goal: usize) -> bool error[ProposalError]
+    # The witness of a level is needed no more, though it has not ended.
+    def leave(level: usize) -> void error[ProposalError]
+    # A route that the program finds itself. The own routes are numbered as they come.
+    def own_route(goal: usize, fuel: usize) -> OwnRoute? error[ProposalError]
+    def show(progress: SearchProgress) -> void
+    # The names of the types from number `first` on, each ended by a space.
+    def named(first: usize, names: view[u8]) -> void

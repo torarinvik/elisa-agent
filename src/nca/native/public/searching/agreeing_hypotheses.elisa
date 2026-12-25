@@ -1,0 +1,116 @@
+"""
+The hypotheses of a program that agree with all that was observed, what they answer together, and the input that tells
+most of them apart.
+
+A hypothesis may be a product of parts, each chosen from a family of its own; the parts of all families lie end to end,
+and family `f` ends at `ends[f]`. One family is the plain case. Each part is judged by itself, so that the work is that of
+all parts and not of all products, of which there may be more than any machine number counts.
+"""
+include "std:elisacore_bigint.elisa"
+include "../internal/planning/numbered_rows.elisa"
+include "../learned/value_keys.elisa"
+
+error AgreementError:
+    # A family has no part, or a product has a number that none has.
+    Malformed
+    # The program can't go on.
+    Stopped
+    # No part of a family agrees with what was observed.
+    Refuted
+    # Parts of one family answer differently.
+    Divided
+
+effect AgreementHost:
+    # Whether a part answers a case as was observed. One that gives no answer does not.
+    def agrees(family: usize, part: usize, case: usize) -> bool error[AgreementError]
+
+    # The key of what a part answers on an input. Keys are compared with one another only as far back as the last `begin`.
+    def answer(family: usize, part: usize, input: usize) -> ValueKey error[AgreementError]
+
+    def begin() -> void
+
+# The parts that are left, and where each family ends among them.
+struct AgreeingParts:
+    parts: darray[usize]
+    ends: darray[usize]
+
+module Agreements:
+    private:
+        def start(ends: view[usize], family: usize) -> usize can[Abort.Panic]:
+            ends[family - 1] if family > 0 else 0
+
+        def size(ends: view[usize], family: usize) -> usize can[Abort.Panic]:
+            ends[family] - start(ends, family)
+
+        # Whether each family has a part.
+        def fits(ends: view[usize]) -> bool can[Abort.Panic]:
+            all family in 0..<ends.len where ends[family] > start(ends, family)
+
+        # Whether a part answers every case as was observed. Counts each answer before it is asked for.
+        def agrees_with_all(family: usize, part: usize, cases: usize, evaluations: mutable usize&) -> bool error[AgreementError] can[AgreementHost]:
+            for case in 0..<cases |evaluations| -> true:
+                evaluations <- evaluations + 1
+                return false if not try AgreementHost.agrees(family, part, case)
+
+        def answered(family: usize, part: usize, input: usize, evaluations: mutable usize&) -> i64 error[AgreementError] can[AgreementHost]:
+            evaluations <- evaluations + 1
+            (try AgreementHost.answer(family, part, input)).number.i64()
+
+        # How many parts of a family give the answer that most of them give on an input. `counts` is room for the answers.
+        def most_alike(ends: view[usize], family: usize, input: usize, counts: mutable NumberMap&, evaluations: mutable usize&) -> i64 error[AgreementError] can[AgreementHost, Memory.Allocate, Abort.Panic]:
+            AgreementHost.begin()
+            NumberMaps::clear(counts)
+            for part in start(ends, family)..<ends[family] |counts, evaluations, most: i64 = 0| -> most:
+                most <- max(most, counted(counts, try answered(family, part, input, evaluations)))
+
+        # Counts an answer, and says how often it was given.
+        def counted(counts: mutable NumberMap&, answer: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
+            count: i64 = NumberMaps::found(counts, answer, 0) + 1
+            NumberMaps::put(counts, answer, count)
+            count
+
+    public:
+        # How many products there are.
+        def products(ends: view[usize]) -> BigInt error[AgreementError] can[Memory.Allocate, Abort.Panic]:
+            raise AgreementError.Malformed if not fits(ends)
+            (count * size(ends, family).i64() for family in 0..<ends.len with count: BigInt = BigInt(1))
+
+        # The part of each family in product `number`, counted from nought. The next number takes the next part of the last family.
+        def product(ends: view[usize], number: BigInt) -> darray[usize] error[AgreementError] can[Memory.Allocate, Abort.Panic]:
+            raise AgreementError.Malformed if number < BigInt(0) or number >= (try products(ends))
+            for back in 0..<ends.len |parts: darray[usize] = [0 for _ in ends], left: BigInt = number.clone()| -> parts:
+                family: usize = ends.len - 1 - back
+                parts[family] <- start(ends, family) + (left % BigInt(size(ends, family).i64())).u64().usize()
+                left <- left / BigInt(size(ends, family).i64())
+
+        # The parts that answer every case as was observed. `evaluations` counts the answers asked for, also where an error ends
+        # the call.
+        def fitted(ends: view[usize], cases: usize, evaluations: mutable usize&) -> AgreeingParts error[AgreementError] can[AgreementHost, Memory.Allocate, Abort.Panic]:
+            raise AgreementError.Malformed if not fits(ends)
+            for family in 0..<ends.len |evaluations, parts: darray[usize] = [], kept: darray[usize] = []| -> AgreeingParts{parts: parts, ends: kept}:
+                for part in start(ends, family)..<ends[family] |evaluations, parts|:
+                    parts.push(part) if try agrees_with_all(family, part, cases, evaluations)
+                raise AgreementError.Refuted if parts.count == (kept[family - 1] if family > 0 else 0)
+                kept.push(parts.count)
+
+        # Asks every part for its answer on an input as long as those of a family agree. The first answer of each family is that
+        # of the whole.
+        def united(ends: view[usize], input: usize, evaluations: mutable usize&) -> void error[AgreementError] can[AgreementHost, Abort.Panic]:
+            raise AgreementError.Malformed if not fits(ends)
+            for family in 0..<ends.len |evaluations|:
+                AgreementHost.begin()
+                first: i64 = try answered(family, start(ends, family), input, evaluations)
+                for part in start(ends, family) + 1..<ends[family] |evaluations|:
+                    raise AgreementError.Divided if (try answered(family, part, input, evaluations)) != first
+
+        # The first input whose commonest answer the fewest products of parts give, or null where all of them answer every input
+        # alike.
+        def question(ends: view[usize], inputs: usize, evaluations: mutable usize&) -> usize? error[AgreementError] can[AgreementHost, Memory.Allocate, Abort.Panic]:
+            every: BigInt = try products(ends)
+            for input in 0..<inputs |evaluations, counts: NumberMap = NumberMaps::empty(), best: usize? = null, least: BigInt = every| -> best:
+                largest: BigInt =
+                    for family in 0..<ends.len |evaluations, counts, largest: BigInt = BigInt(1)| -> largest:
+                        largest <- largest * (try most_alike(ends, family, input, &counts, evaluations))
+                if largest < least:
+                    best <- input
+                    least <- largest

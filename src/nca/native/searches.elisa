@@ -1,37 +1,122 @@
 include "./searches/python_proposals.elisa.inc"
 include "./searches/python_walks.elisa.inc"
-include "./searches/attempts.elisa.inc"
+include "./public/searching/attempt_budgets.elisa"
 include "./searches/python_subjects.elisa.inc"
 include "./searches/python_learners.elisa.inc"
+include "./searches/wide_numbers.elisa.inc"
+
+def share_budget(attempts: i64, budget: i64, doubling: bool) -> SharedBudget error[AttemptError] can[Memory.Allocate, Abort.Panic]:
+    raise AttemptError.Malformed if attempts < 0 or budget < 0
+    try SharedBudgets::opened(attempts.usize(), budget.usize(), doubling)
+
+def allow_attempts(shared: mutable SharedBudget&, budget: i64) -> void error[AttemptError] can[Memory.Allocate, Abort.Panic]:
+    try SharedBudgets::allow(shared, max(budget, 0).usize())
+
+# The next attempt to go on or -1. `attempt_limit` says how far.
+def next_attempt(shared: mutable SharedBudget&) -> i64 can[Memory.Allocate, Abort.Panic]:
+    turn: AttemptTurn = get SharedBudgets::next(shared) else return -1
+    turn.attempt.i64()
 
 def attempt_limit(shared: SharedBudget&) -> i64:
-    shared.limit
+    turn: AttemptTurn = get shared.turn else return 0
+    turn.limit.i64()
+
+def report_attempt(shared: mutable SharedBudget&, used: i64, finished: bool) -> void error[AttemptError] can[Memory.Allocate, Abort.Panic]:
+    raise AttemptError.Unlikely if used < 0
+    try SharedBudgets::report(shared, used.usize(), finished)
 
 def attempts_spent(shared: SharedBudget&) -> i64:
-    shared.total
+    SharedBudgets::total(shared).i64()
+
+def budget_shares(goals: view[i64], budget: i64) -> darray[i64] error[AttemptError] can[Memory.Allocate, Abort.Panic]:
+    raise AttemptError.Malformed if budget < 1 or any count in goals where count < 1
+    counts: darray[usize] = [count.usize() for count in goals]
+    [share.i64() for share in try SharedBudgets::by_roots(counts[:], budget.usize())]
+
+def behaviour_classes(width: i64) -> BehaviourClasses error[NarrowingError] can[Memory.Allocate, Abort.Panic]:
+    raise NarrowingError.Malformed if width < 1
+    try Narrowings::classes(width.usize())
+
+def add_behaviour(classes: mutable BehaviourClasses&, behaviour: view[i64]) -> bool error[NarrowingError] can[Memory.Allocate, Abort.Panic]:
+    raise NarrowingError.Malformed if any number in behaviour where number < 0
+    keys: darray[ValueKey] = [ValueKey{number: number.usize()} for number in behaviour]
+    try Narrowings::add(classes, keys[:])
+
+def behaviour_of(classes: BehaviourClasses&, number: i64) -> darray[i64] error[NarrowingError] can[Memory.Allocate, Abort.Panic]:
+    raise NarrowingError.Malformed if number < 0
+    [key.number.i64() for key in try Narrowings::behaviour(classes, number.usize())]
 
 # The hypothesis left or -1, how many labels were read and how many answers.
-def narrow_hypotheses(hypotheses: i64, cases: i64, caller: py::Object) -> darray[i64] error[SubjectError] can[Memory.Allocate, Abort.Panic]:
+def narrow_hypotheses(hypotheses: i64, cases: i64, caller: py::Object) -> darray[i64] error[NarrowingError] can[Memory.Allocate, Abort.Panic]:
+    raise NarrowingError.Malformed if hypotheses < 0 or cases < 0
     goal: mutable PythonGoal =
         catch PythonSubjects::goal(caller):
             goal: goal
-            error _: raise SubjectError.Stopped
-    can SubjectCaller with AskedNarrowing(&goal):
-        found: Narrowed = try Subjects::narrowed(hypotheses, cases)
-        return [found.hypothesis, found.labels, found.evaluations]
+            error _: raise NarrowingError.Stopped
+    can NarrowingHost with AskedNarrowing(&goal):
+        found: Narrowed = try Narrowings::narrowed(hypotheses.usize(), cases.usize())
+        return [(found.hypothesis.i64() if found.hypothesis is not null else -1), found.labels.i64(), found.evaluations.i64()]
+
+# Where families end, if these are numbers from 0 on.
+def family_ends(ends: view[i64]) -> darray[usize] error[AgreementError] can[Memory.Allocate, Abort.Panic]:
+    raise AgreementError.Malformed if any end in ends where end < 0
+    [end.usize() for end in ends]
 
 # The hypotheses that agree with every case, and the inputs that they answer or are told apart by.
 def fit_hypotheses(ends: view[i64], cases: i64, kept_ends: mutable view[i64], evaluations: mutable view[i64], caller: py::Object) -> darray[i64] error[AgreementError] can[Memory.Allocate, Abort.Panic]:
-    can AgreementCaller with AskedHypotheses(caller):
-        return try Agreements::fitted(ends, cases, kept_ends, evaluations)
+    raise AgreementError.Malformed if cases < 0 or evaluations.len != 1 or kept_ends.len != ends.len
+    asked: mutable usize = 0
+    defer block:
+        evaluations[0] <- evaluations[0] + asked.i64()
+    families: darray[usize] = try family_ends(ends)
+    can AgreementHost with AskedHypotheses(caller):
+        left: AgreeingParts = try Agreements::fitted(families[:], cases.usize(), &asked)
+        kept_ends[:] <- [end.i64() for end in left.ends]
+        return [part.i64() for part in left.parts]
 
 def ask_hypotheses(ends: view[i64], evaluations: mutable view[i64], caller: py::Object) -> void error[AgreementError] can[Memory.Allocate, Abort.Panic]:
-    can AgreementCaller with AskedHypotheses(caller):
-        try Agreements::united(ends, evaluations)
+    raise AgreementError.Malformed if evaluations.len != 1
+    asked: mutable usize = 0
+    defer block:
+        evaluations[0] <- evaluations[0] + asked.i64()
+    families: darray[usize] = try family_ends(ends)
+    can AgreementHost with AskedHypotheses(caller):
+        try Agreements::united(families[:], 0, &asked)
 
 def choose_question(ends: view[i64], inputs: i64, evaluations: mutable view[i64], caller: py::Object) -> i64 error[AgreementError] can[Memory.Allocate, Abort.Panic]:
-    can AgreementCaller with AskedHypotheses(caller):
-        return try Agreements::question(ends, inputs, evaluations)
+    raise AgreementError.Malformed if inputs < 0 or evaluations.len != 1
+    asked: mutable usize = 0
+    defer block:
+        evaluations[0] <- evaluations[0] + asked.i64()
+    families: darray[usize] = try family_ends(ends)
+    can AgreementHost with AskedHypotheses(caller):
+        input: usize = get (try Agreements::question(families[:], inputs.usize(), &asked)) else return -1
+        return input.i64()
+
+# How many products of parts there are, and the parts of one, whose number is written in base 256 with the lowest digit first.
+def hypothesis_products(ends: view[i64]) -> darray[u8] error[AgreementError] can[Memory.Allocate, Abort.Panic]:
+    families: darray[usize] = try family_ends(ends)
+    WideNumbers::digits(try Agreements::products(families[:]))
+
+def hypothesis_product(ends: view[i64], number: view[u8]) -> darray[i64] error[AgreementError] can[Memory.Allocate, Abort.Panic]:
+    families: darray[usize] = try family_ends(ends)
+    [part.i64() for part in try Agreements::product(families[:], WideNumbers::read(number))]
+
+def question_account(limit: i64) -> QuestionAccount can[Memory.Allocate, Abort.Panic]:
+    QuestionAccounts::opened(max(limit, 0).usize())
+
+def question_labels(account: QuestionAccount&) -> i64:
+    QuestionAccounts::asked(account).i64()
+
+def questions_reserved(account: QuestionAccount&) -> i64:
+    QuestionAccounts::reserved(account).i64()
+
+def questions_fit(account: QuestionAccount&, questions: view[i64]) -> bool can[Memory.Allocate, Abort.Panic]:
+    QuestionAccounts::fits(account, PythonQuestions::keyed(questions)[:])
+
+# Begins a batch that fits.
+def begin_questions(account: mutable QuestionAccount&, questions: view[i64]) -> QuestionBatch error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+    get QuestionAccounts::begun(account, PythonQuestions::keyed(questions)[:]) else raise NumberingError.Malformed
 
 # The learners that are right at least once, the best first. `scores` receives how often each is, or -1 where it learned nothing.
 def rank_learners(cases: i64, scores: mutable view[i64], caller: py::Object) -> darray[i64] error[PortfolioError] can[Memory.Allocate, Abort.Panic]:
@@ -45,23 +130,23 @@ def rank_learners(cases: i64, scores: mutable view[i64], caller: py::Object) -> 
 
 export pymodule searches:
     class SharedBudget = SharedBudget
-    fn share_budget = SharedBudgets::opened
-    fn allow_attempts = SharedBudgets::allow
-    fn next_attempt = SharedBudgets::next
+    fn share_budget
+    fn allow_attempts
+    fn next_attempt
     fn attempt_limit
-    fn report_attempt = SharedBudgets::report
+    fn report_attempt
     fn attempts_spent
-    fn budget_shares = Subjects::budget_shares
+    fn budget_shares
     class BehaviourClasses = BehaviourClasses
-    fn behaviour_classes = Subjects::classes
-    fn add_behaviour = Subjects::add
+    fn behaviour_classes
+    fn add_behaviour
     fn key_numbers = PythonSubjects::key_numbers
     fn fit_hypotheses
     fn ask_hypotheses
     fn choose_question
-    fn hypothesis_products = Agreements::products
-    fn hypothesis_product = Agreements::product
-    fn behaviour_of = Subjects::behaviour
+    fn hypothesis_products
+    fn hypothesis_product
+    fn behaviour_of
     fn narrow_hypotheses
     fn rank_learners
     class ProposalLibrary = ProposalLibrary
@@ -75,11 +160,11 @@ export pymodule searches:
     fn value_number = ValueKeys::number
     class QuestionAccount = QuestionAccount
     class QuestionBatch = QuestionBatch
-    fn question_account = QuestionAccounts::opened
-    fn question_labels = QuestionAccounts::labels
-    fn questions_reserved = QuestionAccounts::reserved
-    fn questions_fit = QuestionAccounts::fits
-    fn begin_questions = QuestionAccounts::begun
+    fn question_account
+    fn question_labels
+    fn questions_reserved
+    fn questions_fit
+    fn begin_questions
     fn question_numbers = PythonQuestions::numbers
     fn ask_next_question = PythonQuestions::step
     fn ask_questions = PythonQuestions::ask

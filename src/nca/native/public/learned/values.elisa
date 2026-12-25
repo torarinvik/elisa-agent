@@ -7,11 +7,7 @@ The values that experts take and give stay with the program, which handles `Lear
 numbers, codes and pairs.
 """
 include "../dispatching.elisa"
-
-# What equal values share. The host gives the number, and gives it again for as long as it uses what was learned. Which values
-# are equal is the host's to say. Labels are values too, and have keys.
-struct ValueKey:
-    number: usize
+include "./value_keys.elisa"
 
 # What a key stands for or leads to.
 struct Keyed[T]:

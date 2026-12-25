@@ -1,0 +1,8 @@
+"""
+What equal values share, for a program whose values stay with it.
+"""
+
+# The host gives the number, and gives it again for as long as it uses what was learned. Which values are equal is the host's to
+# say. Labels are values too, and have keys.
+struct ValueKey:
+    number: usize

@@ -1,0 +1,138 @@
+"""
+Searches for a route over experts of its own, whose witnesses and examples it has itself, without Python in the process. The exit
+code names the first thing that is not as it should be.
+"""
+include "searching/route_proposals.elisa"
+
+# What the program keeps: the inputs of the examples, what each goal wants for them, one goal after another, and what it was asked.
+struct Workbench:
+    inputs: darray[i64]
+    wanted: mutable darray[i64]
+    evaluations: mutable usize
+    # After how many evaluations it gives up.
+    patience: usize
+    # The goal for which the program finds a route itself, which always gives `own`, or null.
+    helped: usize?
+    own: i64
+
+# Expert 0 doubles a number, expert 1 adds one, and expert 2 makes a number from nothing.
+module Bench:
+    private:
+        # What a chain of experts makes of an input.
+        def made(steps: view[RouteStep], input: i64, own: i64) -> i64 can[Abort.Panic]:
+            (after(steps[steps.len - 1 - back], input, own, value) for back in 0..<steps.len with value: i64 = 0)
+
+        def after(step: RouteStep, input: i64, own: i64, value: i64) -> i64:
+            match step:
+                RouteStep.Input(_): input
+                RouteStep.Own(_): own
+                RouteStep.Expert(expert, _): 2 * value if expert == 0 else value + 1 if expert == 1 else 100
+
+    public:
+        def right(library: ProposalLibrary&, bench: Workbench&, goal: usize, example: usize, route: view[i64]) -> bool can[Memory.Allocate, Abort.Panic]:
+            steps: darray[RouteStep] = RouteProposals::steps(library, route)
+            made(steps[:], bench.inputs[example], bench.own) == wanted_by(bench, goal)[example]
+
+        def wanted_by[@storage](bench: Workbench& @storage, goal: usize) -> view[i64] @storage can[Abort.Panic]:
+            bench.wanted[goal * bench.inputs.count:(goal + 1) * bench.inputs.count]
+
+        # What an expert would have to be given so that it makes what a goal wants, or null where nothing would do.
+        def undone(expert: usize, wanted: view[i64]) -> darray[i64]? can[Memory.Allocate]:
+            return [value - 1 for value in wanted] if expert == 1
+            return null if any value in wanted where value % 2 != 0
+            [value / 2 for value in wanted]
+
+handler static BenchWork(library: ProposalLibrary&, bench: mutable Workbench&) for RouteProposer:
+    def charge(evaluation: bool) -> bool error[ProposalError]:
+        true
+    def evaluate(goal: usize, example: usize, route: view[i64]) -> bool error[ProposalError]:
+        raise ProposalError.Stopped if bench.evaluations == bench.patience
+        bench.evaluations <- bench.evaluations + 1
+        Bench::right(library, bench, goal, example, route)
+    def begin_hints(goal: usize, level: usize, chosen: ChosenExpert) -> void error[ProposalError]:
+        pass
+    def hint(level: usize) -> bool error[ProposalError]:
+        false
+    def suggest(place: WitnessPlace, goal: usize, chosen: ChosenExpert, hinted: bool, goals: mutable darray[SuggestedGoal]&) -> WitnessMove error[ProposalError]:
+        _ = |bench|
+            outputs: darray[i64] = get Bench::undone(chosen.expert, Bench::wanted_by(bench, goal)) else return WitnessMove.Ended
+            bench.wanted.resize(place.first_goal * bench.inputs.count)
+            bench.wanted.extend(outputs[:])
+        goals.push(SuggestedGoal{examples: bench.inputs.count, required: []})
+        WitnessMove.Suggested
+    def proceed(place: WitnessPlace, reply: WitnessReply, goals: mutable darray[SuggestedGoal]&) -> WitnessMove error[ProposalError]:
+        WitnessMove.Ended
+    def answer(level: usize, goal: usize) -> bool error[ProposalError]:
+        false
+    def leave(level: usize) -> void error[ProposalError]:
+        pass
+    def own_route(goal: usize, fuel: usize) -> OwnRoute? error[ProposalError]:
+        return null if bench.helped is null or (get bench.helped else 0) != goal
+        OwnRoute{fits: true, used: []}
+    def show(progress: SearchProgress) -> void:
+        pass
+    def named(first: usize, names: view[u8]) -> void:
+        pass
+
+module Proposers:
+    private:
+        def experts() -> ProposalLibrary error[ProposalError] can[Memory.Allocate, Abort.Panic]:
+            offered: ProposalExpert[3] = [ProposalExpert{contract: "n -> n", witness: WitnessKind.Silent}, ProposalExpert{contract: "n -> n", witness: WitnessKind.Silent}, ProposalExpert{contract: "-> n"}]
+            types: sview[1] = ["n"]
+            try RouteProposals::library(offered[:], types[:])
+
+        def bench_of(outputs: darray[i64], patience: usize, helped: usize?, own: i64) -> Workbench can[Memory.Allocate]:
+            Workbench{inputs: [1, 5], wanted: outputs.clone(), evaluations: 0, patience: patience, helped: helped, own: own}
+
+        # A number for each step of the route that is found: 10 and more for an input, 20 for a route of the program's own, or the
+        # number of an expert. Nothing where there is no route, and 99 where the program gave up.
+        def found(bench: mutable Workbench&, fuel: usize) -> darray[usize] error[ProposalError] can[Memory.Allocate, Abort.Panic]:
+            library: ProposalLibrary = try experts()
+            can RouteProposer with BenchWork(&library, bench):
+                catch RouteProposals::proposed(&library, RouteGoal{request: "n -> n"[:], examples: bench.inputs.count}, ProposalLimits{fuel: fuel}):
+                    told:
+                        route: darray[i64] = get told else return []
+                        return [number_of(step) for step in RouteProposals::steps(&library, route[:])]
+                    error reason: return [99 if reason == ProposalError.Stopped else 98]
+
+        def number_of(step: RouteStep) -> usize:
+            match step:
+                RouteStep.Input(place): 10 + place
+                RouteStep.Expert(expert, _): expert
+                RouteStep.Own(number): 20 + number
+
+    public:
+        # Whether the route for these outputs, for the inputs one and five, has these steps.
+        def finds(outputs: darray[i64], fuel: usize, wanted: view[int]) -> bool can[Memory.Allocate, Abort.Panic]:
+            steps: darray[usize] =
+                bench: mutable Workbench = bench_of(outputs, 100000, null, 0)
+                get found(&bench, fuel) else return false
+            steps.count == wanted.len and not any place in 0..<wanted.len where steps[place] != wanted[place].usize()
+
+        # A route of the program's own fills in for a goal of a witness, and a program that gives up ends the search.
+        def helped() -> bool can[Memory.Allocate, Abort.Panic]:
+            steps: darray[usize] =
+                bench: mutable Workbench = bench_of([8, 8], 100000, 1, 4)
+                get found(&bench, 2) else return false
+            steps.count == 2 and steps[0] == 0 and steps[1] >= 20
+
+        def tired() -> bool can[Memory.Allocate, Abort.Panic]:
+            bench: mutable Workbench = bench_of([7, 23], 5, null, 0)
+            steps: darray[usize] = get found(&bench, 4) else return false
+            steps.count == 1 and steps[0] == 99 and bench.evaluations == 5
+
+        # A contract that cannot be read.
+        def refused() -> bool can[Memory.Allocate, Abort.Panic]:
+            offered: ProposalExpert[1] = [ProposalExpert{contract: "n -> "}]
+            types: sview[1] = ["n"]
+            catch RouteProposals::library(offered[:], types[:]):
+                _: false
+                error reason: reason == ProposalError.Malformed
+
+def main() -> i32:
+    checks: darray[bool] = [
+        Proposers::finds([1, 5], 1, [10][:]), Proposers::finds([2, 10], 1, [0, 10][:]), Proposers::finds([100, 100], 1, [2][:]),
+        Proposers::finds([3, 11], 2, [1, 0, 10][:]), Proposers::finds([3, 11], 1, [][:]), Proposers::finds([7, 23], 3, [1, 0, 1, 0, 10][0:0]),
+        Proposers::finds([7, 23], 4, [1, 0, 1, 0, 10][:]), Proposers::helped(), Proposers::tired(), Proposers::refused()
+    ]
+    (place.i32() + 1 if found == 0 and not right else found for place, right in checks.enumerate() with found: i32 = 0)
