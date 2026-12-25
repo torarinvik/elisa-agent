@@ -125,6 +125,20 @@ def test_scoring_counts_every_case_and_tests_refuse_broken_terms(libraries: dict
         Examiner(libraries["expert"], capacity=1).test(LabelledCases([(b"abc", b"a")]), cases=1)
 
 
+@pytest.mark.parametrize("part", ["input_ends", "label_ends"])
+@pytest.mark.parametrize("ends", [[0, 2], [1, 1], [2, 2]])
+def test_an_empty_case_is_refused_before_an_expert_is_asked(libraries: dict[str, Path], part: str, ends: list[int]) -> None:
+    examiner = Examiner(libraries["expert"], capacity=2)
+    cases = LabelledCases([(b"a", b"a"), (b"b", b"b")])
+    cases._record[part] = array("q", ends)
+    outcomes = bytearray(b"\x07\x07")
+    with pytest.raises(RuntimeError, match="InvalidObservation"):
+        examiner.test(cases, cases=1)
+    with pytest.raises(RuntimeError, match="InvalidObservation"):
+        examiner.score_windows(cases, array("q", [0]), cases=1, outcomes=outcomes)
+    assert outcomes == b"\x07\x07"
+
+
 @pytest.mark.parametrize("seed", range(8))
 def test_scoring_windows_in_one_call_matches_scoring_each_window(libraries: dict[str, Path], seed: int) -> None:
     generator = random.Random(seed)

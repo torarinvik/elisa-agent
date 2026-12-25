@@ -232,10 +232,9 @@ class NativeReplay(Held, settled=("capacity", "confidence", "max_cases")):
             references = row.references
             pages: list[_Columns] = []
             if references and type(case) is PayloadSlices and isinstance(memory, IndexedRecords):
-                for columns in memory._payload_columns(references, case.input, case.label, 0, 0):
-                    if columns is None:
-                        raise ValueError("a retained case has an input and a label")
-                    pages.append(_Columns(*columns))
+                parts = (case.input,) if case.input == case.label else (case.input, case.label)
+                pages = [_Columns(*page[0], *page[-1]) for page in memory.payload_columns(
+                    references, *parts, filled="a retained case has an input and a label")]
                 if sum(len(page.input_ends) for page in pages) != len(references):
                     raise ValueError("payload count does not match the retained references")
             else:

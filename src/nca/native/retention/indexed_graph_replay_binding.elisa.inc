@@ -4,19 +4,19 @@ extern PyEval_SaveThread() -> void&
 extern PyEval_RestoreThread(thread: void&) -> void
 
 handler static PythonGraphReplayProjection() for IndexedPages::GraphReplayProjection:
-    def read(source: IndexedGraphCases&, first: usize, stop: usize, input_ends: mutable view[i64], label_ends: mutable view[i64]) -> PayloadColumns error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    def read(source: IndexedGraphCases&, first: usize, stop: usize) -> RecordColumns error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
         # The generated binding keeps the borrowed inputs alive. Only file
         # projection runs unlocked. Expert loading uses the interpreter lock.
         thread: void& = PyEval_SaveThread()
         defer block:
             PyEval_RestoreThread(thread)
-        try IndexedPages::lookup_columns(source.path, source.channel, source.references[first:stop], source.inputs, source.labels, input_ends, label_ends, source.directory_bytes, source.page_bytes) can Global{Read,Write}
+        try IndexedPages::case_columns(source, first, stop)
 
 struct IndexedGraphLocation:
     path: cstr
     channel: view[u8]
-    inputs: PayloadWindow
-    labels: PayloadWindow
+    inputs: BytesPart
+    labels: BytesPart
     directory_bytes: usize
     page_bytes: usize
     page_cases: usize

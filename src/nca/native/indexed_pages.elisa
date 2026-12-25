@@ -130,13 +130,10 @@ def decode_record(body: view[u8]) -> RecordValue error[RootError] can[Abort.Pani
 def replay_records_into(path: cstr, query: RecordQuery, rows: mutable view[u64], references: mutable view[u8], payload: mutable view[u8], budget: usize, payload_bytes: usize) -> usize error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     try IndexedPages::replay_records_into(path, query, rows, references, payload, budget, payload_bytes)
 
-@python_release_gil
-def lookup_columns(path: cstr, name: view[u8], references: darray[sview], left: PayloadWindow, right: PayloadWindow, left_ends: mutable view[i64], right_ends: mutable view[i64], budget: usize, payload_bytes: usize) -> PayloadColumns error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-    try IndexedPages::lookup_columns(path, name, references[:], left, right, left_ends, right_ends, budget, payload_bytes)
-
-def ask_records(path: cstr, channel: sview, references: darray[sview], budget: usize, payload_bytes: usize) -> KeptRequest can[Memory.Allocate, Abort.Panic]:
+# PARTS are those of each record's bytes that `next_columns` reads.
+def ask_records(path: cstr, channel: sview, references: darray[sview], parts: darray[BytesPart], budget: usize, payload_bytes: usize) -> KeptRequest can[Memory.Allocate, Abort.Panic]:
     region memory(4096)
-    KeptRequest{memory: move memory, store: RecordStores::named(path, channel, budget, payload_bytes), references: [reference[:].clone() for reference in references], window: RecordStores::first(references.count)}
+    KeptRequest{memory: move memory, store: RecordStores::named(path, channel, budget, payload_bytes), references: [reference[:].clone() for reference in references], parts: parts.clone(), window: RecordStores::first(references.count)}
 
 def request_open(request: KeptRequest&) -> bool:
     request.window.next < request.references.count
@@ -153,6 +150,26 @@ def next_records(request: mutable KeptRequest&) -> KeptPage error[RootError] can
 @python_release_gil
 def next_payloads(request: mutable KeptRequest&) -> PageBytes error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     try RecordRequests::payloads(request)
+
+@python_release_gil
+def next_columns(request: mutable KeptRequest&) -> KeptColumns error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    region memory(4096)
+    KeptColumns{memory: move memory, read: try RecordRequests::columns(request)}
+
+# How many records the page has.
+def columns_count(page: KeptColumns&) -> usize:
+    page.read.count
+
+def columns_missing(page: KeptColumns&) -> bool:
+    page.read.missing
+
+# Whether a record of the page has nothing in one of the parts.
+def columns_empty(page: KeptColumns&) -> bool:
+    page.read.empty is not null
+
+# For each part the bytes of the page's records, and where those of each record end.
+def page_columns(page: KeptColumns&) -> darray[BytesColumn] can[Memory.Allocate, Abort.Panic]:
+    [BytesColumn{bytes: column.bytes.clone(), ends: column.ends.clone()} for column in page.read.columns]
 
 @python_release_gil
 def replay_page(path: cstr, query: RecordQuery, budget: usize, payload_bytes: usize) -> KeptPage error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
@@ -308,6 +325,12 @@ export pymodule indexed_pages:
     fn request_place
     fn next_records
     fn next_payloads
+    class ColumnPage = KeptColumns
+    fn next_columns
+    fn columns_count
+    fn columns_missing
+    fn columns_empty
+    fn page_columns
     fn replay_page
     fn page_size
     fn page_missing
@@ -325,7 +348,6 @@ export pymodule indexed_pages:
     fn evict_records
     fn replace_records
     fn remove_record
-    fn lookup_columns
     fn replay_records_into
     fn decode_record
     fn encode_record

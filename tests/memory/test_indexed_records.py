@@ -2,6 +2,7 @@
 
 from array import array
 from concurrent.futures import ThreadPoolExecutor
+from itertools import accumulate
 from pathlib import Path
 from threading import Barrier
 
@@ -629,7 +630,7 @@ def test_removal_keeps_body_in_elisa(store: IndexedStore, monkeypatch: pytest.Mo
 
 def assert_damaged_projections(channel: IndexedRecords, reference: str) -> None:
     for results in (channel.get_many([reference]), channel.get_payloads([reference]),
-                    channel._payload_columns((reference,), slice(None), slice(None), 0, 0)):
+                    channel.payload_columns((reference,), slice(None), slice(None))):
         with pytest.raises(ValueError, match="damaged"):
             next(results)
 
@@ -1084,17 +1085,15 @@ def test_lookup_recovers_batch_size_after_a_large_record(store: IndexedStore) ->
         assert [value for page in pages for value in page] == [item.payload for item in requested]
         assert list(channel.get_many(keys)) == requested
 
-        columns = list(channel._payload_columns(keys, slice(0, 1), slice(1, 3), 5, 9))
+        columns = list(channel.payload_columns(keys, slice(0, 1), slice(1, 3)))
         assert len(columns) == 2
         offset = 0
-        for page in columns:
-            assert page is not None
-            left, left_ends, right, right_ends = page
+        for (left, left_ends), (right, right_ends) in columns:
             stop = offset + len(left_ends)
             assert left == b"".join(item.payload[:1] for item in requested[offset:stop])
             assert right == b"".join(item.payload[1:3] for item in requested[offset:stop])
-            assert list(left_ends) == [5 + i for i in range(offset + 1, stop + 1)]
-            assert list(right_ends) == [9 + 2 * i for i in range(offset + 1, stop + 1)]
+            assert list(left_ends) == list(range(1, stop - offset + 1))
+            assert list(right_ends) == list(range(2, 2 * (stop - offset) + 1, 2))
             offset = stop
         assert offset == len(keys)
 
@@ -1225,8 +1224,8 @@ def test_a_reference_counts_by_what_it_says(store: IndexedStore) -> None:
         keys = (first.ref, Reference(second.ref))
         assert list(channel.get_many(keys)) == [channel.get(key) for key in keys] == [first, second]
         assert list(channel.get_payloads(keys)) == [first.payload, second.payload]
-        page, = channel._payload_columns(keys, slice(None), slice(None), 5, 5)
-        assert page is not None and page[0] == page[2] == first.payload + second.payload
+        ((whole, ends),), = channel.payload_columns(keys, slice(None))
+        assert whole == first.payload + second.payload and list(ends) == [1, 2]
         freed = array("Q", [0, 0])
         assert channel.evict_into(keys, bytes([1, 0]), 1, freed) == 2 and not freed[0] and freed[1]
         assert channel.remove(Reference(first.ref)) == len(first.encode()) + 71
@@ -1246,54 +1245,38 @@ def test_a_reference_counts_by_what_it_says(store: IndexedStore) -> None:
     (slice(None), slice(0, 0)),
     (slice(0, 0), slice(0, 0)),
 ])
-def test_column_decode_preserves_absolute_windows(store: IndexedStore, left: slice, right: slice) -> None:
+def test_parts_of_records_are_read_together(store: IndexedStore, left: slice, right: slice) -> None:
     store.create_channels(1, 1, capacity_bytes=5000)
     channel = store.records(read_effect="read", write_effect="write")
-    values = b"abcdef", b"0123456789"
+    values = b"abcdef", b"0123456789", b""
+    parts = left, right, slice(1, 2)
     with expert_scope(BOTH):
         keys = tuple(channel.append(MemoryRecord("item", data, "source", i)) for i, data in enumerate(values))
-        page, = channel._payload_columns(keys, left, right, 5, 9)
-    if any(not value[part] for value in values for part in (left, right)):
-        assert page is None
-        return
-    assert page is not None
-    for part, start, data, ends in ((left, 5, page[0], page[1]), (right, 9, page[2], page[3])):
-        first, second = (value[part] for value in values)
-        assert data == first + second
-        assert list(ends) == [start + len(first), start + len(data)]
+        page, = channel.payload_columns(keys, *parts)
+        for part, (data, ends) in zip(parts, page, strict=True):
+            assert data == b"".join(value[part] for value in values)
+            assert list(ends) == list(accumulate(len(value[part]) for value in values))
+        filled = channel.payload_columns(keys[:2], left, right, filled="every part is needed")
+        if any(not value[part] for value in values[:2] for part in (left, right)):
+            with pytest.raises(ValueError, match="every part is needed"):
+                next(filled)
+        else:
+            assert len(next(filled)) == 2
 
 
-def test_column_preflight_preserves_offsets_and_missing_prefix(store: IndexedStore) -> None:
-    from array import array
-
+def test_columns_end_before_a_missing_record_and_need_the_effect(store: IndexedStore) -> None:
     store.create_channels(1, 1, capacity_bytes=5000)
     channel = store.records(read_effect="read", write_effect="write")
     with expert_scope(BOTH):
-        keys = tuple(channel.append(MemoryRecord("item", data, "source", i))
-                     for i, data in enumerate((b"abc", b"d")))
-        pages = channel._payload_columns((*keys, "missing"), slice(None), slice(None), 0, 3)
-        page = next(pages)
-        assert page is not None and page[0] == page[2] == b"abcd"
-        assert list(page[1]) == [3, 4] and list(page[3]) == [6, 7]
+        keys = tuple(channel.append(MemoryRecord("item", data, "source", i)) for i, data in enumerate((b"abc", b"d")))
+        pages = channel.payload_columns((*keys, "missing"), slice(None), slice(1, None))
+        (whole, ends), (rest, rest_ends) = next(pages)
+        assert whole == b"abcd" and list(ends) == [3, 4] and rest == b"bc" and list(rest_ends) == [2, 2]
         with pytest.raises(KeyError, match="missing"):
             next(pages)
-        denied = channel._payload_columns(keys, slice(None), slice(None), 0, 0)
+        assert list(channel.payload_columns((), slice(None))) == []
+        assert list(channel.payload_columns(keys)) == [()]
+        denied = channel.payload_columns(keys, slice(None))
         next(denied)
     with pytest.raises(EffectDenied):
         next(denied)
-
-    left, right = array("q", [-1, -1]), array("q", [-2, -2])
-    full = dict(first=0, stop=3, start=0)
-    for target, capacity in ((dict(full, start=2**63 - 4), right), (dict(full, start=1), array("q", [-2]))):
-        with pytest.raises(store._kernel.RootError):
-            store._kernel.lookup_columns(store._path, b"records", keys, full, target,
-                                         left, capacity, store._budget, 4096)
-        assert list(left) == [-1, -1] and list(capacity) == [-2] * len(capacity)
-    result = store._kernel.lookup_columns(store._path, b"records", keys, full, dict(full, first=1),
-                                          left, right, store._budget, 4096)
-    assert result["empty"] and list(left) == [-1, -1] and list(right) == [-2, -2]
-    # Both selections clip to empty, but distinct requests still require two buffers.
-    with pytest.raises(store._kernel.RootError) as error:
-        store._kernel.lookup_columns(store._path, b"records", keys, dict(full, first=5, stop=0),
-                                     dict(full, first=5), left, array("q"), store._budget, 4096)
-    assert error.value.code == 6 and list(left) == [-1, -1]

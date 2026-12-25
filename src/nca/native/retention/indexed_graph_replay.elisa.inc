@@ -18,8 +18,8 @@ struct IndexedGraphCases:
     path: cstr
     channel: view[u8]
     references: view[sview]
-    inputs: PayloadWindow
-    labels: PayloadWindow
+    inputs: BytesPart
+    labels: BytesPart
     directory_bytes: usize
     page_bytes: usize
     page_cases: usize
@@ -54,47 +54,47 @@ extend IndexedPages:
                 try Native::prepare_explicit_typed_graph(proposal.contracts, proposal.givens, proposal.episode, proposal.target, proposal.witness, proposal.invocations, 0)
 
         struct IndexedGraphBuffers:
-            input_ends: mutable view[i64]
-            label_ends: mutable view[i64]
             bits: mutable view[u8]
             graph: GraphReplayWorkspace
 
         def score_graph_page(source: IndexedGraphCases&, first: usize, stop: usize, current: ReplayGraph, candidate: ReplayGraph, baseline: view[u8], buffers: mutable IndexedGraphBuffers&, outcomes: mutable view[u8]) -> (verdict: GraphReplayVerdict, count: usize, next_window: usize) error[IndexedGraphReplayError] can[GraphReplayProjection, Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             verdict, count, next_window = |buffers|
-                columns: PayloadColumns =
-                    catch GraphReplayProjection.read(source, first, stop, buffers.input_ends, buffers.label_ends) can Global{Read,Write}:
+                page: RecordColumns =
+                    catch GraphReplayProjection.read(source, first, stop) can Global{Read,Write}:
                         page: page
                         error failure: raise IndexedGraphReplayError.Storage(failure)
-                count: usize = columns.count
-                raise IndexedGraphReplayError.EmptyPayload if columns.empty
-                raise IndexedGraphReplayError.MissingRecord(first + count) if columns.missing
+                count: usize = page.count
+                raise IndexedGraphReplayError.EmptyPayload if page.empty is not null
+                raise IndexedGraphReplayError.MissingRecord(first + count) if page.missing
                 raise IndexedGraphReplayError.InvalidRequest if count == 0 or count > stop - first
                 verdict: GraphReplayVerdict = |buffers|
-                    cases: RetainedCases =
-                        labels, ends =
-                            if buffers.label_ends.len == 0:
-                                (columns.left[:], buffers.input_ends[:count])
-                            else:
-                                (columns.right[:], buffers.label_ends[:count])
-                        RetainedCases{inputs: columns.left[:], input_ends: buffers.input_ends[:count], labels: labels,
-                                      label_ends: ends, baseline: baseline[first:first + count]}
+                    # The last column is the first again where inputs and labels are the same bytes.
+                    cases: RetainedCases = RetainedCases{
+                        inputs: page.columns[0].bytes[:], input_ends: page.columns[0].ends[:], labels: page.columns[page.columns.count - 1].bytes[:],
+                        label_ends: page.columns[page.columns.count - 1].ends[:], baseline: baseline[first:first + count]}
                     work = GraphReplayWorkspace{..buffers.graph, lengths: buffers.graph.lengths[:count],
                                                 choices: buffers.graph.choices[:count], staged: buffers.graph.staged[:2 * count]}
                     catch Native::replay_graphs(current, candidate, cases, work, count.i64(), buffers.bits[:2 * count]) can Global{Read,Write}:
                         result: result
                         error failure: raise IndexedGraphReplayError.Execution(failure)
-                (verdict, count, columns.next_window)
+                (verdict, count, page.next_window)
             outcomes[first:first + count] <- buffers.bits[0:count]
             outcomes[source.references.len + first:source.references.len + first + count] <- buffers.bits[count:2 * count]
             (verdict, count, next_window)
 
     public:
+        # The inputs and the labels of cases, or one column where both are the same bytes.
+        def case_columns(source: IndexedGraphCases&, first: usize, stop: usize) -> RecordColumns error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            parts: BytesPart[2] = [source.inputs, source.labels]
+            count: usize = 1 if source.inputs.first == source.labels.first and source.inputs.stop == source.labels.stop else 2
+            try lookup_parts(source.path, source.channel, source.references[first:stop], parts[0:count], source.directory_bytes, source.page_bytes)
+
         effect GraphReplayProjection:
-            def read(source: IndexedGraphCases&, first: usize, stop: usize, input_ends: mutable view[i64], label_ends: mutable view[i64]) -> PayloadColumns error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]
+            def read(source: IndexedGraphCases&, first: usize, stop: usize) -> RecordColumns error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]
 
         handler static FileGraphReplayProjection() for GraphReplayProjection:
-            def read(source: IndexedGraphCases&, first: usize, stop: usize, input_ends: mutable view[i64], label_ends: mutable view[i64]) -> PayloadColumns error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-                try lookup_columns(source.path, source.channel, source.references[first:stop], source.inputs, source.labels, input_ends, label_ends, source.directory_bytes, source.page_bytes) can Global{Read,Write}
+            def read(source: IndexedGraphCases&, first: usize, stop: usize) -> RecordColumns error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+                try case_columns(source, first, stop)
 
         # Trusted caller supplies the ordered retained references and attested bits.
         # Publish candidate outcomes and the route-wide counts together.
@@ -123,7 +123,7 @@ extend IndexedPages:
             totals, outcomes = |scratch|
                 count: usize = source.references.len
                 raise IndexedGraphReplayError.InvalidRequest if:
-                    source.page_cases == 0 or source.inputs.start != 0 or source.labels.start != 0
+                    source.page_cases == 0
                     count == 0 or count > 0x7FFFFFFFFFFFFFFF.usize() or count != baseline.len or max_losses < 0
                     current.program.len < 4 or candidate.program.len < 4
                     current.program[0] != 1 or candidate.program[0] != 1
@@ -134,12 +134,6 @@ extend IndexedPages:
                     capacity: usize = (current.program[2] if current.program[2] > candidate.program[2] else candidate.program[2]).usize()
                     raise IndexedGraphReplayError.InvalidRequest if page_cases > 0x7FFFFFFFFFFFFFFF.usize() / capacity or page_cases > 0x0FFFFFFFFFFFFFFF.usize()
                     (page_cases, capacity * page_cases)
-                input_ends: mutable darray[i64] = [0 for _ in 0..<page_cases]
-                label_ends: mutable darray[i64] =
-                    if source.inputs.first == source.labels.first and source.inputs.stop == source.labels.stop:
-                        []
-                    else:
-                        [0 for _ in 0..<page_cases]
                 answers: mutable darray[u8] = [0 for _ in 0..<answer_bytes]
                 lengths: mutable darray[i64] = [0 for _ in 0..<page_cases]
                 choices: mutable darray[i64] = [0 for _ in 0..<page_cases]
@@ -147,7 +141,7 @@ extend IndexedPages:
                 bits: mutable darray[u8] = [0 for _ in 0..<(2 * page_cases)]
                 buffers: mutable IndexedGraphBuffers =
                     graph = GraphReplayWorkspace{scratch: scratch, answers: answers[:], lengths: lengths[:], choices: choices[:], staged: staged[:]}
-                    IndexedGraphBuffers{input_ends: input_ends[:], label_ends: label_ends[:], bits: bits[:], graph: graph}
+                    IndexedGraphBuffers{bits: bits[:], graph: graph}
                 while first < count |first: mutable usize = 0, window: mutable usize = page_cases, buffers, totals: mutable i64[4] = [], outcomes: mutable darray[u8] = [0 for _ in 0..<2 * count]| -> (totals, outcomes):
                     verdict, used, next = |buffers, outcomes|
                         stop: usize = first + window if window < count - first else count

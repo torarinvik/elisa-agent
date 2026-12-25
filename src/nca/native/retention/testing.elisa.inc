@@ -96,13 +96,16 @@ extend Native:
             else:
                 raise EpisodeError.Unavailable
 
+        # One value of a packing that `check_packed` has let through, which refuses empty ones.
         def packed_piece(payload: view[u8], ends: view[i64], index: usize) -> view[u8] can[Abort.Panic]:
             requires index < ends.len
+            ensure result.len > 0
             payload[(ends[index - 1].usize() if index > 0 else 0):ends[index].usize()]
 
         # The answers with case `index` asked and judged, its outcome written where there is room.
         def with_case(answers: JudgedAnswers, expert: ExpertStep, examining: Examining, cases: LabelledCases, index: usize, answer: mutable view[u8], outcomes: mutable view[u8]) -> JudgedAnswers can[AnswerCheck, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires index < cases.input_ends.len
+            requires answer.len > 0
             reply: Reply = invoke(expert, cases.inputs[0:0], packed_piece(cases.inputs, cases.input_ends, index), answer, 0, answer.len, 0, 0)
             if reply.length < 0 or reply.length.usize() > answer.len:
                 JudgedAnswers{right: answers.right, wrong: answers.wrong, abstained: answers.abstained, calls: answers.calls + 1, valid: false}

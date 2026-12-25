@@ -12,6 +12,7 @@ from typing import Literal, NamedTuple
 
 from nca.memory import Codec, WorkingMemory, replay_reads
 from nca.memory import Store as SharedStore
+from nca.memory.indexed_records import Column
 
 CHANNELS = ("events", "notes", "observations")
 WINDOW = 65
@@ -405,7 +406,7 @@ def mixed_recall(kind: Literal["records", "payloads", "columns"]) -> tuple[Calla
     data = b"".join(payloads)
     ends = tuple(accumulate(map(len, payloads)))
     result: object = None
-    columns: list[tuple[bytes, array[int], bytes, array[int]] | None] = []
+    columns: list[tuple[Column, ...]] = []
 
     def run() -> int:
         nonlocal result, columns
@@ -415,20 +416,16 @@ def mixed_recall(kind: Literal["records", "payloads", "columns"]) -> tuple[Calla
             elif kind == "payloads":
                 result = tuple(channel.payload_pages(keys))
             else:
-                columns = list(channel._payload_columns(keys, slice(None), slice(None), 0, 0))
+                columns = list(channel.payload_columns(keys, slice(None)))
         return len(keys)
 
     def check() -> None:
         if kind == "columns":
             start = 0
-            for page in columns:
-                if page is None:
-                    raise RuntimeError("empty mixed recall projection")
-                left, offsets, right, other = page
+            for (read, offsets), in columns:
                 stop = start + len(offsets)
                 first = ends[start - 1] if start else 0
-                if (tuple(offsets) != ends[start:stop] or offsets != other
-                        or left != data[first:ends[stop - 1]] or left != right):
+                if tuple(first + end for end in offsets) != ends[start:stop] or read != data[first:ends[stop - 1]]:
                     raise RuntimeError("incorrect projected payloads or offsets")
                 start = stop
             if start == len(keys):

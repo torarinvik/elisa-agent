@@ -2,7 +2,7 @@
 
 A library describes itself through its entry ``nca_manifest_v1``. The core reads that
 manifest, checks that it is well formed and that the library exports every entry it names,
-and hands Python the checked bytes, which this module turns into an
+and tells Python what it says, which this module turns into an
 :class:`nca.abi.Manifest`. The core also finds the libraries in a folder (§93.4), as the
 standalone runner does. Python registration takes manifests from here rather than writing
 its own, so the library is the one source of truth.
@@ -11,18 +11,13 @@ its own, so the library is the one source of truth.
 from __future__ import annotations
 
 import os
-import struct
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
-from typing import TypeVar
 
 from nca import native
 from nca.abi import Calls, Contract, Manifest, Slot
 
-MAGIC = b"NCAM"
-FORMAT_VERSION = 1
 STEPS = {"nca_step_v1": 1, "nca_step_v2": 2, "nca_step_v3": 3}
 """The step entries by the expert ABI version they implement."""
 
@@ -115,64 +110,16 @@ def _kernel() -> ModuleType:
 
 def decoded(data: bytes) -> tuple[Manifest, tuple[str, ...]]:
     """The manifest and the entries in ``data``, a version 1 encoding (§93.2)."""
-    reader = _Reader(data)
-    if reader.raw(len(MAGIC)) != MAGIC or reader.count() != FORMAT_VERSION:
-        raise ValueError("not a version 1 manifest")
-    identity, version = reader.text(), reader.text()
-    inputs, output = reader.texts(), reader.text()
-    slots: tuple[Slot, ...] = tuple((reader.texts(), reader.text()) for _ in range(reader.count()))
-    cost, calls = reader.number(), reader.calls()
-    expected = reader.calls() if reader.flag() else None
-    effects = frozenset(reader.texts()) if reader.flag() else None
-    entries = reader.texts()
-    reader.finish()
-    manifest = Manifest(module_id=identity, version=version, contract=Contract(inputs, output, slots),
-                        cost=cost, calls=calls, expected_calls=expected, effects=effects)
-    return manifest, entries
-
-
-_Item = TypeVar("_Item")
-
-
-class _Reader:
-    """Reads the fields of an encoding in order: little-endian counts and doubles, texts and flags."""
-
-    def __init__(self, data: bytes) -> None:
-        self._data = data
-        self._at = 0
-
-    def raw(self, length: int) -> bytes:
-        if length > len(self._data) - self._at:
-            raise ValueError("the manifest ends inside a field")
-        start, self._at = self._at, self._at + length
-        return self._data[start:self._at]
-
-    def count(self) -> int:
-        return int(struct.unpack("<I", self.raw(4))[0])
-
-    def number(self) -> float:
-        return float(struct.unpack("<d", self.raw(8))[0])
-
-    def flag(self) -> bool:
-        value = self.raw(1)[0]
-        if value > 1:
-            raise ValueError("an optional part's flag is neither nought nor one")
-        return value == 1
-
-    def text(self) -> str:
-        return self.raw(self.count()).decode("utf-8")
-
-    def texts(self) -> tuple[str, ...]:
-        return tuple(self._repeated(self.text))
-
-    def calls(self) -> tuple[Calls, ...]:
-        return tuple(Calls(fixed, per_element) for fixed, per_element in
-                     self._repeated(lambda: (self.number(), self.number())))
-
-    def finish(self) -> None:
-        if self._at != len(self._data):
-            raise ValueError("bytes follow the manifest")
-
-    def _repeated(self, item: Callable[[], _Item]) -> list[_Item]:
-        return [item() for _ in range(self.count())]
-
+    kernel = _kernel()
+    try:
+        told = kernel.read_manifest(data)
+    except kernel.ManifestError as error:
+        raise ValueError(f"these bytes are no manifest ({error.variant})") from error
+    contract = told["contract"]
+    slots: tuple[Slot, ...] = tuple((tuple(slot["inputs"]), slot["output"]) for slot in contract["slots"])
+    calls, expected = (tuple(Calls(**call) for call in told[name]) for name in ("calls", "expected"))
+    manifest = Manifest(module_id=told["identity"], version=told["version"], cost=told["cost"], calls=calls,
+                        contract=Contract(tuple(contract["inputs"]), contract["output"], slots),
+                        expected_calls=expected if told["expects"] else None,
+                        effects=frozenset(told["effects"]) if told["limits"] else None)
+    return manifest, tuple(told["entries"])

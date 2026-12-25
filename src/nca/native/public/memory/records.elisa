@@ -114,6 +114,15 @@ struct RecordPage[Value]:
     # Whether the channel does not have the reference at `window.next`.
     missing: bool
 
+# The bytes of records in columns, one for each part that was asked for.
+struct ColumnsPage:
+    columns: darray[BytesColumn]
+    # The first record of the page that has nothing in one of the parts, or null.
+    empty: usize?
+    # As a `RecordPage` has them.
+    window: RecordWindow
+    missing: bool
+
 struct ReplacedRecord:
     # The bytes that the old record gave free.
     freed: u64
@@ -279,6 +288,16 @@ module RecordStores:
             wanted: darray[sview] = within(references, window)
             catch IndexedPages::lookup_text_payloads(file(store), store.channel[:], &wanted, store.budget, store.room):
                 batch: RecordPage[darray[u8]]{values: batch.values, window: RecordWindow{next: window.next + batch.values.count, width: batch.next_window}, missing: batch.missing}
+                error reason: raise RecordRefusals::of(reason)
+
+        # The same for parts of their bytes, such as what a case gives and its label, which are read together. The part of the
+        # record at `place` of the page is `bytes[ends[place - 1]:ends[place]]` of the part's column, from 0 for the first.
+        def columns(store: RecordStore&, references: view[sview], parts: view[BytesPart], window: RecordWindow) -> ColumnsPage error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            requires window.next <= references.len
+            try may(store, store.reads[:])
+            wanted: darray[sview] = within(references, window)
+            catch IndexedPages::lookup_parts(file(store), store.channel[:], wanted[:], parts, store.budget, store.room):
+                batch: ColumnsPage{columns: batch.columns, empty: batch.empty, window: RecordWindow{next: window.next + batch.count, width: batch.next_window}, missing: batch.missing}
                 error reason: raise RecordRefusals::of(reason)
 
         # Whether this is a record: its numbers are finite, spelled as they should be, and its confidence lies from 0 to 1, its kind is a canonical name

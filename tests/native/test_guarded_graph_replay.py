@@ -64,7 +64,7 @@ def test_guard_uses_native_retained_pages_and_keeps_current_successes(
 
             monkeypatch.setattr(type(store), "get", host_decode)
             monkeypatch.setattr(type(store), "get_many", host_decode)
-            monkeypatch.setattr(type(store), "_payload_columns", host_decode)
+            monkeypatch.setattr(type(store), "payload_columns", host_decode)
             monkeypatch.setattr(store.store._kernel, "replay_indexed_graphs", host_decode)
             router = Router(original)
             replay = ReplayContext(store, {"lab"}, max_cases=3, budget=2, cost_budget=2, max_losses=1)

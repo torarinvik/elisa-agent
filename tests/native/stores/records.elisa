@@ -123,6 +123,8 @@ def many(path: cstr) -> i32 error[RecordError] can[StoreAccess, Abort.Panic, Mem
         try RecordStores::appended(&store, given[:])
     if not (try looked_up(&store, places[:])):
         40
+    elif not (try parted(&store, places[:])):
+        44
     elif not (try missing(&store, places[:])):
         41
     elif not (try replayed(&store)):
@@ -143,6 +145,37 @@ def looked_up(store: RecordStore&, places: view[RecordPlace]) -> bool error[Reco
             left <- wanted.count - window.next
             pages += 1
     left == 0 and pages > 5
+
+# The bytes of the record at PLACE of a page in one of its columns.
+def part_of[@page](page: ColumnsPage& @page, column: usize, place: usize) -> view[u8] @page can[Abort.Panic]:
+    ends: view[i64] = page.columns[column].ends[:]
+    page.columns[column].bytes[(ends[place - 1] if place > 0 else 0):ends[place]]
+
+# Three parts of each record, the longest first, in pages: its first two bytes, all from the third on, and its fifth alone.
+def parted(store: RecordStore&, places: view[RecordPlace]) -> bool error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    pages, _ =
+        wanted: darray[sview] = [name(&places[19 - place]) for place in 0..<20]
+        parts: BytesPart[3] = [BytesPart{stop: 2}, BytesPart{first: 2}, BytesPart{first: 4, stop: 5}]
+        while window.next < wanted.count |pages: usize = 0, window: RecordWindow = RecordStores::first(wanted.count)| -> (pages, window):
+            window <-
+                page: ColumnsPage = try RecordStores::columns(store, wanted[:], parts[:], window)
+                return false if page.missing or page.columns.count != 3 or page.window.next <= window.next
+                return false if any place in 0..<(page.window.next - window.next) where not parts_right(&page, place, 19 - window.next - place)
+                return false if (get page.empty else 99) != first_short(window.next, page.window.next)
+                page.window
+            pages += 1
+    pages > 2
+
+# The place on a page of the first record with fewer than five bytes, which has nothing in the third part, or 99.
+def first_short(first: usize, stop: usize) -> usize:
+    return 99 if stop <= 15
+    15 - first if first < 15 else 0
+
+def parts_right(page: ColumnsPage&, place: usize, length: usize) -> bool can[Abort.Panic]:
+    return false if part_of(page, 0, place).len != min(length, 2) or part_of(page, 1, place).len != (length - 2 if length > 2 else 0)
+    return false if any index, byte in part_of(page, 1, place).enumerate() where byte.usize() != index + 2
+    fifth: view[u8] = part_of(page, 2, place)
+    fifth.len == 0 if length < 5 else fifth.len == 1 and fifth[0] == 4
 
 def missing(store: RecordStore&, places: view[RecordPlace]) -> bool error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     wanted: sview[4] = [Unknown, Unknown, name(&places[2]), "gone"]

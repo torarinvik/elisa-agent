@@ -222,6 +222,28 @@ def describe_library(path: view[u8], output: mutable view[u8]) -> i64 error[Mani
         _ = ResidentLibraries::settled() can Global{Read,Write}
     try (LibraryManifests::written(((&path[0]).cast[cstr] can Unsafe.PointerCast), output) can Global{Read,Write})
 
+# A manifest as Python takes it, for which a list that is not declared is empty and a flag says so.
+struct ToldManifest:
+    identity: sview
+    version: sview
+    contract: ManifestContract
+    cost: f64
+    calls: darray[ManifestCalls]
+    expected: darray[ManifestCalls]
+    expects: bool
+    effects: darray[sview]
+    limits: bool
+    entries: darray[sview]
+
+# What the bytes of a manifest say. They are read and not checked, as those that `describe_library` gives have been.
+def read_manifest(bytes: view[u8]) -> ToldManifest error[ManifestError] can[Abort.Panic, Memory.Allocate]:
+    manifest: ExpertManifest = try Manifests::read(bytes)
+    costs: ManifestCosts = manifest.costs
+    ToldManifest{
+        identity: manifest.identity, version: manifest.version, contract: manifest.contract, cost: costs.cost, calls: costs.calls,
+        expected: get costs.expected else [], expects: costs.expected is not null, effects: get manifest.effects else [],
+        limits: manifest.effects is not null, entries: manifest.entries}
+
 # Python admission only. Immutable tuples keep borrowed items alive across callbacks.
 extern PyTuple_Size(items: py::Object) -> isize
 extern PyTuple_GetItem(items: py::Object, index: isize) -> py::Object?
@@ -254,6 +276,7 @@ export pymodule episodes:
     fn keep_libraries = LibraryLimits::keep
     fn discover_libraries
     fn describe_library
+    fn read_manifest
     fn fit_centered_graph
     fn fit_centered_mapped_graph
     fn pack_unary_examples = FloatRows::pack_unary
