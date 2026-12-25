@@ -1,4 +1,4 @@
-include "./learning/anchor_pools.elisa.inc"
+include "./public/inquiring/anchor_pools.elisa"
 
 # Which values mark a place in a scene, and the least corners of their boxes row by row (AnchoredScenes).
 def anchors(axes: i64, positions: view[i64], values: view[i64], kinds: i64) -> SceneAnchors error[SceneError] can[Memory.Allocate, Abort.Panic]:

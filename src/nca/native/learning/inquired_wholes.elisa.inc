@@ -4,7 +4,7 @@ learners are given by their addresses, one for each sort, and stay the caller's.
 """
 include "../interface/handles.elisa.inc"
 include "./inquiry_image.elisa.inc"
-include "./wholes.elisa.inc"
+include "../public/inquiring/judged_wholes.elisa"
 
 struct InquiredParts:
     learners: view[uintptr]
@@ -24,7 +24,7 @@ module InquiredWholes:
             raise PartError.Malformed if actions.len != ends.len or against.len != 2 * ends.len
             starts: darray[i64] = get laid(learners, sorts, names, ends, codes) else raise PartError.Malformed
             each: darray[i64] = spread(ends, actions, sorts.len)
-            can PartLearners with AskedInquiries(InquiredParts{learners: learners, sorts: sorts, codes: codes, starts: starts[:], actions: each[:], together: 1}):
+            can JudgedParts with AskedInquiries(InquiredParts{learners: learners, sorts: sorts, codes: codes, starts: starts[:], actions: each[:], together: 1}):
                 found: darray[AgainstWhole] = try Wholes::against(LaidWholes{names: names, ends: ends})
                 for place, whole in found.enumerate() |against|:
                     against[2 * place] <- whole.parts.f64()
@@ -35,7 +35,7 @@ module InquiredWholes:
             raise PartError.Malformed if action < 0 or together < 0
             starts: darray[i64] = get laid(learners, sorts, names, ends, codes) else raise PartError.Malformed
             each: darray[i64] = [action for _ in sorts]
-            can PartLearners with AskedInquiries(InquiredParts{learners: learners, sorts: sorts, codes: codes, starts: starts[:], actions: each[:], together: together.usize()}):
+            can JudgedParts with AskedInquiries(InquiredParts{learners: learners, sorts: sorts, codes: codes, starts: starts[:], actions: each[:], together: together.usize()}):
                 try Wholes::correct(LaidWholes{names: names, ends: ends})
 
         # One of several wholes is right.
@@ -43,11 +43,11 @@ module InquiredWholes:
             raise PartError.Malformed if action < 0 or right < 0
             starts: darray[i64] = get laid(learners, sorts, names, ends, codes) else raise PartError.Malformed
             each: darray[i64] = [action for _ in sorts]
-            can PartLearners with AskedInquiries(InquiredParts{learners: learners, sorts: sorts, codes: codes, starts: starts[:], actions: each[:], together: 1}):
+            can JudgedParts with AskedInquiries(InquiredParts{learners: learners, sorts: sorts, codes: codes, starts: starts[:], actions: each[:], together: 1}):
                 try Wholes::study(LaidWholes{names: names, ends: ends}, right.usize())
 
         # What a learner answers about a part. Each learner is given whole to what makes it grow, as `Handles::at` asks.
-        def votes(asked: InquiredParts, part: usize) -> PartVotes error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def votes(asked: InquiredParts, part: usize) -> JudgementVotes error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             try voted(Handles::at[InquiryLearner](asked.learners[asked.sorts[part].usize()]), row_of(asked, part), asked.actions[part])
 
         def unmet(asked: InquiredParts, part: usize) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
@@ -83,12 +83,12 @@ module InquiredWholes:
                     whole <- whole + 1
                 found.push(actions[whole])
 
-        def voted(learner: mutable InquiryLearner&, row: view[i64], action: i64) -> PartVotes error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+        def voted(learner: mutable InquiryLearner&, row: view[i64], action: i64) -> JudgementVotes error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             tallies: mutable f64[2] = []
             _ = |tallies, learner|
                 asked: i64[1] = [action]
                 try Inquiries::votes(&learner.state, row, asked[:], tallies[:])
-            PartVotes{good: tallies[0], bad: tallies[1]}
+            JudgementVotes{good: tallies[0], bad: tallies[1]}
 
         def judged(learner: mutable InquiryLearner&, row: view[i64], action: i64, good: bool) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             actions: i64[1] = [action]
@@ -101,8 +101,8 @@ module InquiredWholes:
         def row_of(asked: InquiredParts, part: usize) -> view[i64] can[Abort.Panic]:
             asked.codes[asked.starts[part].usize():asked.starts[part + 1].usize()]
 
-handler static AskedInquiries(asked: InquiredParts) for PartLearners:
-    def votes(part: usize) -> PartVotes error[PartError]:
+handler static AskedInquiries(asked: InquiredParts) for JudgedParts:
+    def votes(part: usize) -> JudgementVotes error[PartError]:
         catch InquiredWholes::votes(asked, part):
             found: found
             error _: raise PartError.Refused

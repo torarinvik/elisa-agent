@@ -462,7 +462,7 @@ class WorldRun(NamedTuple):
 
 
 class World:
-    """A world library, exporting ``nca_world_v1`` (``InquiryLoop``), that an inquiring
+    """A world library, exporting ``nca_world_v1`` (``InquiryWorlds``), that an inquiring
     learner is run against. The path is resolved once, so repeated runs pay no file-system lookups."""
 
     def __init__(self, library: Path) -> None:

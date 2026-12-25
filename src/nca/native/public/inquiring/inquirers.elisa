@@ -1,0 +1,132 @@
+"""
+A learner that is told which actions were good in which situations, finds the few readings that this depends on, and later
+says from those alone what speaks for an action (THEORY §54).
+
+    learner: InquiryLearner = try Inquirers::opened(InquirySettings{probes: 40, largest: 2}, InquiryStart{})
+    _ = try Inquirers::judged(&learner, readings[:], action, good)
+    votes: JudgementVotes = try Inquirers::votes(&learner, readings[:], action)
+
+A situation is a row of readings, one for each probe, numbers from 0. An action is any number from 0. Where readings cost,
+`looks` names the few that a judgement needs, and `votes_looked` judges by those alone. `run` lets a learner act in a world of the
+program's own, which handles `InquiryWorld`. `InquirerImages` keeps a learner as bytes. Where all readings are at hand anyway,
+`learned/carried_judgements.elisa` finds which of them matter.
+"""
+include "./inquiry_types.elisa"
+include "../internal/inquiring/inquiries.elisa"
+
+# What the probes looked at leave unexplained, and what they would leave with each probe looked at as well.
+struct ProbeOffers:
+    left: f64
+    offers: darray[f64]
+
+struct JudgedStep:
+    action: i64
+    good: bool
+
+module Inquirers:
+    private:
+        def refusal(reason: EpisodeError) -> InquiryError:
+            InquiryError.TooLarge if reason == EpisodeError.ResourceLimit else InquiryError.Malformed
+
+        # What speaks for and against each action, two numbers for a row of readings.
+        def tallied(learner: mutable InquiryLearner&, readings: view[i64], actions: view[i64]) -> darray[f64] error[InquiryError] can[Memory.Allocate, Abort.Panic]:
+            tallies: mutable darray[f64] = [0.0 for _ in 0..<2 * actions.len]
+            catch Inquiries::votes(&learner.state, readings, actions, tallies[:]):
+                _: tallies
+                error reason: raise refusal(reason)
+
+        # One step in a world, or null where it has ended.
+        def stepped(learner: mutable InquiryLearner&, step: i64) -> JudgedStep? error[InquiryError] can[InquiryWorld, Memory.Allocate, Abort.Panic]:
+            offered: OfferedActions = try InquiryWorld.offers(step)
+            return null if offered.actions.count == 0
+            place: usize = |learner|
+                catch chosen(learner, offered.readings[:], offered.actions[:]):
+                    place: place
+                    error reason: raise (InquiryError.World if reason == InquiryError.Malformed else reason)
+            good: bool = try InquiryWorld.good(step, place)
+            _ = |learner|
+                probes: usize = learner.state.settings.probes
+                try judged(learner, offered.readings[place * probes:(place + 1) * probes], offered.actions[place], good)
+            JudgedStep{action: offered.actions[place], good: good}
+
+    public:
+        def opened(settings: InquirySettings, start: InquiryStart) -> InquiryLearner error[InquiryError] can[Memory.Allocate, Abort.Panic]:
+            turns: darray[i64] = start.turns.clone() if start.turns.count > 0 else [probe.i64() for probe in 0..<settings.probes]
+            catch Inquiries::opened(settings, turns[:], start.view[:], start.seed):
+                learner: move learner
+                error reason: raise refusal(reason)
+
+        # Learns whether an action was good in a situation. Whether what is looked at may have changed.
+        def judged(learner: mutable InquiryLearner&, readings: view[i64], action: i64, good: bool) -> bool error[InquiryError] can[Memory.Allocate, Abort.Panic]:
+            actions: i64[1] = [action]
+            verdicts: u8[1] = [1 if good else 0]
+            catch Inquiries::judge(&learner.state, readings, actions[:], verdicts[:]):
+                changed: changed
+                error reason: raise refusal(reason)
+
+        # The probes looked at.
+        def view_of(learner: InquiryLearner&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            learner.state.view.clone()
+
+        # The probes that a judgement of an action reads.
+        def looks(learner: InquiryLearner&, action: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            Inquiries::looks(learner.state, action)
+
+        # What speaks for and against an action in a situation.
+        def votes(learner: mutable InquiryLearner&, readings: view[i64], action: i64) -> JudgementVotes error[InquiryError] can[Memory.Allocate, Abort.Panic]:
+            actions: i64[1] = [action]
+            tallies: darray[f64] = try tallied(learner, readings, actions[:])
+            JudgementVotes{good: tallies[0], bad: tallies[1]}
+
+        # The same by the readings of the probes that `looks` names, in its order.
+        def votes_looked(learner: mutable InquiryLearner&, readings: view[i64], action: i64) -> JudgementVotes error[InquiryError] can[Memory.Allocate, Abort.Panic]:
+            tallies: mutable f64[2] = []
+            catch Inquiries::votes_looked(&learner.state, action, readings, tallies[:]):
+                _: JudgementVotes{good: tallies[0], bad: tallies[1]}
+                error reason: raise refusal(reason)
+
+        # The place among several actions, with a row of readings for each, of the one believed good by the widest majority, the
+        # first of equals. Failing any, a guess among those that no majority believes bad, or among all.
+        def chosen(learner: mutable InquiryLearner&, readings: view[i64], actions: view[i64]) -> usize error[InquiryError] can[Memory.Allocate, Abort.Panic]:
+            raise InquiryError.Malformed if actions.len == 0
+            place, following = |learner|
+                tallies: darray[f64] = try tallied(learner, readings, actions)
+                RelevanceChoice::decision(tallies[:], learner.state.random)
+            learner.state.random <- following
+            place
+
+        # What the learner may look at next, by what each probe would explain.
+        def offers(learner: InquiryLearner&) -> ProbeOffers can[Memory.Allocate, Abort.Panic]:
+            left, offers =
+                offers: mutable darray[f64] = [0.0 for _ in 0..<learner.state.settings.probes]
+                left: f64 = InquiryGrowth::offers(learner.state, offers[:])
+                (left, offers)
+            ProbeOffers{left: left, offers: offers}
+
+        # How many sets of at most `together` probes read in a situation what they read in none where the action was good. A
+        # reading of -1 was never met.
+        def unmet(learner: mutable InquiryLearner&, readings: view[i64], action: i64, together: usize) -> usize error[InquiryError] can[Memory.Allocate, Abort.Panic]:
+            catch Inquiries::unmet(&learner.state, readings, action, together):
+                count: count
+                error reason: raise refusal(reason)
+
+        # Acts in a world and learns from it, from the step `first` on, for so many steps or until the world ends.
+        def run(learner: mutable InquiryLearner&, first: i64, most: usize) -> darray[JudgedStep] error[InquiryError] can[InquiryWorld, Memory.Allocate, Abort.Panic]:
+            raise InquiryError.Malformed if first < 0 or learner.state.settings.probes == 0
+            for step in 0..<most |learner, steps: darray[JudgedStep] = []| -> steps:
+                taken: JudgedStep = get (try stepped(learner, first + step.i64())) else break
+                steps.push(taken)
+
+"""
+A learner as bytes, to be kept and opened again.
+"""
+module InquirerImages:
+    public:
+        def saved(learner: InquiryLearner&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            InquiryImage::saved(learner.state)
+
+        # A learner from its bytes, or null where these are none or have changed.
+        def opened(image: view[u8]) -> InquiryLearner? can[Memory.Allocate, Abort.Panic]:
+            catch InquiryImage::resumed(image):
+                learner: move learner
+                error _: null

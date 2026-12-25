@@ -97,12 +97,16 @@ module InquiryInterface:
 
         # Run a learner against the library at `path`, or where it is given against a function.
         def ran(learner: mutable InquiryLearner&, path: cstr, entry: void&?, context: uintptr, first: i64, actions: mutable view[i64], verdicts: mutable view[u8]) -> usize error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            steps: mutable InquiryLoop::ChosenSteps = InquiryLoop::ChosenSteps{actions: actions, verdicts: verdicts}
-            if entry is world:
-                try InquiryWorlds::run_called(&learner.state, world, context, first, &steps)
-            else:
-                spelling: darray[u8] = spelled(path)
-                try Native::run_world(&learner.state, spelling[:], first, &steps) can Global{Read,Write}
+            raise EpisodeError.InvalidContract if first < 0 or actions.len != verdicts.len or learner.state.settings.probes == 0
+            steps: darray[JudgedStep] =
+                if entry is world:
+                    try InquiryWorlds::run(learner, ForeignWorld{entry: world, context: context}, first, actions.len)
+                else:
+                    spelling: darray[u8] = spelled(path)
+                    try Native::run_world(learner, spelling[:], first, actions.len) can Global{Read,Write}
+            actions[0:steps.count] <- [step.action for step in steps]
+            verdicts[0:steps.count] <- [1.u8() if step.good else 0.u8() for step in steps]
+            steps.count
 
         # The same with a learner made for the run.
         def ran_once(path: cstr, entry: void&?, context: uintptr, rule: ElisaAgentInquiry&, turns: view[i64], view: mutable view[i64], actions: mutable view[i64], verdicts: mutable view[u8], counts: mutable view[i64]) -> i32 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
@@ -125,9 +129,6 @@ module InquiryInterface:
 
         def looked(learner: mutable InquiryLearner&, action: i64, codes: view[i64], tallies: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             try Inquiries::votes_looked(&learner.state, action, codes, tallies)
-
-        def decided(learner: mutable InquiryLearner&, codes: view[i64], actions: view[i64]) -> usize error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-            try InquiryLoop::decide(&learner.state, codes, actions)
 
         def unmet_sets(learner: mutable InquiryLearner&, codes: view[i64], action: i64, together: usize) -> usize error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             try Inquiries::unmet(&learner.state, codes, action, together)
@@ -156,9 +157,9 @@ module InquiryInterface:
 
         def decide(handle: uintptr, codes: view[i64], actions: view[i64], chosen: mutable view[i64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return Shape if handle == 0 or chosen.len != 1
-            catch decided(Handles::at[InquiryLearner](handle), codes, actions):
+            catch Inquirers::chosen(Handles::at[InquiryLearner](handle), codes, actions):
                 place: noted(chosen, place)
-                error reason: status(reason)
+                error reason: status(InquiryWorlds::reported(reason))
 
         # Write the probes read for the action, or answer that there is too little room. Either way `count`
         # receives how many there are.

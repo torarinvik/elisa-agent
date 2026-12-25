@@ -1,0 +1,11 @@
+"""
+Not an interface: programs neither include this file nor name anything it brings, which changes without notice.
+
+The learner that chooses what to look at, and the bytes that it is saved as.
+"""
+include "std:collections.elisa"
+include "std:elisacore_math.elisa"
+include "std:ordering.elisa"
+include "../../experts.elisa"
+include "../../../learning/inquiry_image.elisa.inc"
+include "../../../learning/relevance/choice.elisa.inc"

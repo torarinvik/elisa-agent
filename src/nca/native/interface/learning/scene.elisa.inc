@@ -19,7 +19,7 @@ that move nothing come first. `size` receives how many numbers there are. Where 
 length the call answers 21 and writes `size` alone. More than 6 axes for turns, whose number grows as 2^d * d!, or
 more than 134,217,728 numbers are refused with 88.
 """
-include "../../learning/anchor_pools.elisa.inc"
+include "../../public/inquiring/anchor_pools.elisa"
 
 module SceneInterface:
     private:

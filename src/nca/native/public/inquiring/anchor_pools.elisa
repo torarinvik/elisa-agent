@@ -5,7 +5,7 @@ A probe is a row as `AnchoredScenes` reads it. A turn sends each axis to an axis
 the turned offset, and a bearing to the bearing along the turned axis, from the other value where the axis is reversed.
 Fixed positions stay.
 """
-include "./anchored_scenes.elisa.inc"
+include "./anchored_scenes.elisa"
 
 error PoolError:
     # A row is no probe, or a number is out of range.
