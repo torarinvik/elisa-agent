@@ -1,0 +1,118 @@
+"""
+A learner that keeps what it was shown: cases, the routes that answer them, and the versions of each route (THEORY §43).
+
+A route is served by a version: an expert library, or parameters that a fitting library learned. A case whose outcome under a trusted
+earlier version is known is evidence: a gate replays it before the route changes, and ordinary eviction keeps it. Any other case is
+experience, which is screened and learned from, and goes first when memory is short.
+
+    learner: mutable KeptLearner = try KeptLearners::opened(LearnerSettings{answer_bytes: 64, case_bytes: 1000000})
+    route: usize = try KeptLearners::routed(&learner, try KeptLearners::library(&learner, "/path/of/expert.so"), null)
+    _ = try KeptLearners::recorded(&learner, route, input, label, CaseStanding.Passed)
+    answer: darray[u8]? = try KeptLearners::answered(&learner, route, input)
+
+An expert library exports `nca_step_v1`, a fitting library `nca_fit_v1` and `nca_fitted_step_v1`, and a judge `nca_judge_v1`. Only one
+thread at a time may ask libraries.
+"""
+include "./kept_learner_types.elisa"
+include "../internal/learned/kept_learner.elisa"
+
+struct KeptLearner:
+    held: mutable RetainedLearner
+
+module KeptLearners:
+    private:
+        # Numbers past what any table holds stand for nothing in it.
+        def number(value: usize) -> i64:
+            (value if value < 9223372036854775807 else 9223372036854775807).i64()
+
+        def verdict_of(verdict: Verdict) -> GateVerdict:
+            GateVerdict{accepted: verdict.accepted, cases: verdict.cases.usize(), calls: verdict.calls.usize()}
+
+        # The learner's own copy of a path, which ends in a zero byte.
+        def spelled(path: view[u8]) -> darray[u8] can[Memory.Allocate]:
+            [...path, 0]
+
+        def added(learner: mutable KeptLearner&, path: sview, fits: bool) -> usize error[LearnerError] can[Memory.Allocate, Abort.Panic]:
+            (try LearnerRoutes::registered(&learner.held, spelled(path)[:], fits)).usize()
+
+    public:
+        def opened(settings: LearnerSettings) -> KeptLearner error[LearnerError] can[Memory.Allocate, Abort.Panic]:
+            learner: RetainedLearner = try LearnerImage::opened(settings)
+            KeptLearner{held: move learner}
+
+        # A learner as it was `saved`.
+        def resumed(image: view[u8]) -> KeptLearner error[LearnerError] can[Memory.Allocate, Abort.Panic]:
+            learner: RetainedLearner = try LearnerImage::resumed(image)
+            KeptLearner{held: move learner}
+
+        def saved(learner: KeptLearner&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            LearnerImage::saved(&learner.held)
+
+        # The version that is an expert library, or the number of a judge. The same path is one version.
+        def library(learner: mutable KeptLearner&, path: sview) -> usize error[LearnerError] can[Memory.Allocate, Abort.Panic]:
+            try added(learner, path, false)
+
+        # The number of a library that fits versions, for `consolidated`.
+        def fitter(learner: mutable KeptLearner&, path: sview) -> usize error[LearnerError] can[Memory.Allocate, Abort.Panic]:
+            try added(learner, path, true)
+
+        # A new route that a version serves. An answer is right if a judge library says so, or where there is none if it is the label.
+        def routed(learner: mutable KeptLearner&, version: usize, judge: usize?) -> usize error[LearnerError] can[Memory.Allocate, Abort.Panic]:
+            (try LearnerRoutes::routed(&learner.held, number(version), number_or_none(judge))).usize()
+
+        # Keeps a case and gives its number, which is never used again.
+        def recorded(learner: mutable KeptLearner&, route: usize, input: view[u8], label: view[u8], standing: CaseStanding) -> usize error[LearnerError] can[Memory.Allocate, Abort.Panic]:
+            (try LearnerCases::recorded(&learner.held, number(route), input, label, standing)).usize()
+
+        # Whether the next `count` cases of a route's experience refute every fixed rule from inputs to labels that errs with at most
+        # the chance `tolerance`. They must be independent draws from use, and none is screened twice.
+        def screened(learner: mutable KeptLearner&, route: usize, count: usize, tolerance: f64) -> RouteScreening error[LearnerError] can[Memory.Allocate, Abort.Panic]:
+            found: Screened = try LearnerCases::screened(&learner.held, number(route), number(count), tolerance)
+            RouteScreening{refuted: found.refuted, pairs: found.pairs.usize(), needed: threshold_of(found.threshold)}
+
+        # Whether each route may take the version named with it: none may lose more than `max_losses` of the cases that the trusted
+        # version got right, nor of those that its current one does. With `install` accepted versions serve from then on.
+        def gated(learner: mutable KeptLearner&, changes: view[VersionChange], max_losses: usize, install: bool) -> GateVerdict error[LearnerError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Global.Read, Global.Write]:
+            routes: darray[i64] = [number(change.route) for change in changes]
+            versions: darray[i64] = [number(change.version) for change in changes]
+            verdict_of(try LearnerRoutes::gated(&learner.held, routes[:], versions[:], number(max_losses), install) can Global{Read,Write})
+
+        # Has a fitting library learn what a route answers now, without a label, on the cases named or on all its experience, and takes
+        # that into use if the gate accepts it.
+        def consolidated(learner: mutable KeptLearner&, route: usize, fitter: usize, cases: view[usize], max_losses: usize) -> RouteConsolidation error[LearnerError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Global.Read, Global.Write]:
+            numbers: darray[i64] = [number(case) for case in cases]
+            done: Consolidated = try LearnerRoutes::consolidated(&learner.held, number(route), number(fitter), numbers[:], number(max_losses)) can Global{Read,Write}
+            match done.ending:
+                Consolidating.Declined: RouteConsolidation.Declined
+                Consolidating.Refused: RouteConsolidation.Refused(verdict_of(done.verdict))
+                Consolidating.Installed: RouteConsolidation.Installed(done.version.usize(), verdict_of(done.verdict))
+
+        # What a route answers to an input, or null where it abstains.
+        def answered(learner: KeptLearner&, route: usize, input: view[u8]) -> darray[u8]? error[LearnerError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Global.Read, Global.Write]:
+            answer: mutable darray[u8] = [0 for _ in 0..<learner.held.settings.answer_bytes]
+            _ = |answer|
+                length: i64 = try LearnerRoutes::answered(&learner.held, number(route), input, answer[:]) can Global{Read,Write}
+                return null if length == 0
+                answer.resize(length.usize())
+            answer
+
+        def state(learner: KeptLearner&, route: usize) -> LearnerRoute error[LearnerError] can[Abort.Panic]:
+            counts: i64[7] = try LearnerRoutes::standing(&learner.held, number(route))
+            LearnerRoute{version: counts[0].usize(), evidence: counts[1].usize(), experience: counts[2].usize(), trusted: Tally{losses: counts[3].usize(), wins: counts[4].usize()}, current: Tally{losses: counts[5].usize(), wins: counts[6].usize()}}
+
+        # Removes the cases named in turn, or where none is the oldest experience first, until so many bytes are free, or all of them
+        # where no number is given. Evidence goes only if `forced`.
+        def evicted(learner: mutable KeptLearner&, cases: view[usize], bytes: usize?, forced: bool) -> EvictedCases error[LearnerError] can[Memory.Allocate, Abort.Panic]:
+            lost: mutable darray[i64] = [0 for _ in learner.held.routes.lost]
+            numbers: darray[i64] = [number(case) for case in cases]
+            gone: Evicted = |lost|
+                try LearnerCases::evicted(&learner.held, numbers[:], number_or_none(bytes), forced, lost[:])
+            EvictedCases{removed: gone.removed.usize(), freed_bytes: gone.freed.usize(), kept: gone.kept.usize(), lost: [count.usize() for count in lost]}
+
+    private:
+        def threshold_of(threshold: i64) -> usize?:
+            return null if threshold < 0
+            threshold.usize()
+
+        def number_or_none(value: usize?) -> i64:
+            number(get value else return -1)

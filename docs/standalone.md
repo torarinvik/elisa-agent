@@ -142,6 +142,7 @@ folders, beside the sources of Elisa Learn. The comment that opens each module s
 | Keep a graph of parts in order, and write a tree as a table | `learned/part_graphs.elisa` | `PartGraphs::keep`, `tree`, handling `GraphLinks`, `GraphKeeper` |
 | Make a type of what a tree learned to tell apart | `learned/tree_states.elisa` | `TreeStateTypes::coded`, `meaning` |
 | Choose the inputs in which most is read that was never met | `searching/unmet_inputs.elisa` | `UnmetInputs::chosen` |
+| Keep a learner's cases, gate what its routes change to, screen, consolidate, evict and save it | `learned/kept_learner.elisa` | `KeptLearners::recorded`, `gated`, `consolidated`, `answered`, `saved` |
 | Find the actions that can be carried on for longest | `acting/looking_ahead.elisa` | `ActionsAhead::furthest`, handling `SituationsAhead` |
 | Pass a skill along a chain of learners, counting the lessons of paid runs | `teaching/passing_on.elisa` | `PassingOn::taught`, `chained`, handling `LessonRuns`, `ChainedPupils` |
 | Regulate when keys may change, and learn why they surprise and when something new is due | `learned/key_regulation.elisa` | `ReadyKeys::observed`, `called`, `shares`, `KeySurprises::reason`, `due` |
