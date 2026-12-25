@@ -1,5 +1,5 @@
 """Probes at other slots than those they were made for: at every place that stands alike, or where moves take them (THEORY §55.7, §59.4)."""
-include "./composing.elisa.inc"
+include "./probe_composing.elisa"
 
 extend ProbeComposing:
     private:

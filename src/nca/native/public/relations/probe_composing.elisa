@@ -2,7 +2,12 @@
 Probes composed over slots (THEORY §55, §59, §60): every sameness and order within a kind, relations between pairs of slots that
 stand alike, readings of lines of slots, and probes moved to other slots. Each answers with the numbers of probes in a book.
 """
-include "./probes.elisa.inc"
+include "./probes.elisa"
+
+# Numbers in groups, one group after another, each up to where it ends in `ends`.
+struct NumberGroups:
+    numbers: view[i64]
+    ends: view[i64]
 
 # Where slots stand: slot s at the `width` numbers from s * width on.
 struct SlotPlaces:
@@ -182,6 +187,12 @@ module ProbeComposing:
             (places.numbers.len / places.width).i64()
 
         # The probes of `found` from some place on that were not offered before.
+        def well_grouped(groups: NumberGroups) -> bool can[Abort.Panic]:
+            all group in 0..<groups.ends.len where groups.ends[group] >= (groups.ends[group - 1] if group > 0 else 0) and groups.ends[group] <= groups.numbers.len.i64()
+
+        def group_of[@held](numbers: view[i64] @held, ends: view[i64], group: usize) -> view[i64] @held can[Abort.Panic]:
+            numbers[(ends[group - 1] if group > 0 else 0):ends[group]]
+
         def add_new(offered: mutable NumberMap&, probes: view[i64], found: mutable darray[i64]&) -> void can[Memory.Allocate, Abort.Panic]:
             for probe in probes |offered, found|:
                 if not NumberMaps::holds(offered, probe):
@@ -190,16 +201,16 @@ module ProbeComposing:
 
     public:
         # Whether each two slots of a kind hold the same value, and then which holds the greater for the kinds that are ordered.
-        def pool(book: mutable ProbeBook&, kinds: NumberRows&, ordered: view[bool]) -> darray[i64] error[ProbeError] can[Memory.Allocate, Abort.Panic]:
-            raise ProbeError.Malformed if ordered.len != kinds.ends.count
+        def pool(book: mutable ProbeBook&, kinds: NumberGroups, ordered: view[bool]) -> darray[i64] error[ProbeError] can[Memory.Allocate, Abort.Panic]:
+            raise ProbeError.Malformed if ordered.len != kinds.ends.len or not well_grouped(kinds) or (any slot in kinds.numbers where slot < 0)
             found: mutable darray[i64] = []
             _ = |book, found|
                 for kind in 0..<ordered.len.i64() |book, found|:
-                    held: darray[i64] = values(book, Rows::row(kinds, kind))
+                    held: darray[i64] = values(book, group_of(kinds.numbers, kinds.ends, kind.usize()))
                     add_samenesses(book, held[:], &found)
                 for kind in 0..<ordered.len.i64() |book, found|:
                     if ordered[kind]:
-                        held: darray[i64] = values(book, Rows::row(kinds, kind))
+                        held: darray[i64] = values(book, group_of(kinds.numbers, kinds.ends, kind.usize()))
                         add_orders(book, held[:], &found)
             found
 
@@ -226,10 +237,10 @@ module ProbeComposing:
                 add_line(book, held[:], reading, &found)
 
         # Whether each two probes of a group read the same.
-        def agreeing(book: mutable ProbeBook&, groups: NumberRows&) -> darray[i64] error[ProbeError] can[Memory.Allocate, Abort.Panic]:
-            raise ProbeError.Malformed if any probe in groups.values[:] where not Probes::holds(book, probe)
-            for group in 0..<groups.ends.count.i64() |book, found: darray[i64] = []| -> found:
-                add_samenesses(book, Rows::row(groups, group), &found)
+        def agreeing(book: mutable ProbeBook&, groups: NumberGroups) -> darray[i64] error[ProbeError] can[Memory.Allocate, Abort.Panic]:
+            raise ProbeError.Malformed if not well_grouped(groups) or (any probe in groups.numbers where not Probes::holds(book, probe))
+            for group in 0..<groups.ends.len |book, found: darray[i64] = []| -> found:
+                add_samenesses(book, group_of(groups.numbers, groups.ends, group), &found)
 
         # What a rule along a line of slots could keep from line to line, where the slots hold numbers or, with `sets`, sets.
         # Sets of places may be turned on a ring of `ring` places, which is 0 for none.

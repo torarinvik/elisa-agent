@@ -1,7 +1,7 @@
 """What probes read of the observations of a Python caller, whose values know their own equality, order, steps and sets."""
 include "./python_probes.elisa.inc"
-include "./reading.elisa.inc"
-include "./turning.elisa.inc"
+include "../public/relations/probe_reading.elisa"
+include "../public/relations/ring_turns.elisa"
 
 extern PyObject_GetAttrString(value: py::Object, name: cstr) -> py::Object?
 extern PySequence_List(value: py::Object) -> py::Object?
@@ -148,9 +148,9 @@ module PythonReadings:
             made
 
     public:
-        def value(caller: py::Object, slot: i64) -> i64 error[NumberingError]:
+        def value(caller: py::Object, slot: i64) -> i64? error[NumberingError]:
             name: py::Object = try PythonCalls::listed((try held(caller, ObservationHeld.Names)), slot)
-            found: py::Object = get (try PythonOperations::value((try held(caller, ObservationHeld.Look)), name)) else return Reading::Nothing
+            found: py::Object = get (try PythonOperations::value((try held(caller, ObservationHeld.Look)), name)) else return null
             try keep(caller, found)
 
         def step(caller: py::Object, first: i64, second: i64) -> i64 error[NumberingError]:
@@ -174,13 +174,13 @@ module PythonReadings:
                 Py_DecRef(all_readings)
             try keep(caller, (try PythonOperations::bag(all_readings)))
 
-        def same(caller: py::Object, first: i64, second: i64) -> i64 error[NumberingError]:
+        def same(caller: py::Object, first: i64, second: i64) -> bool error[NumberingError]:
             one: py::Object = try reading(caller, first)
-            1 if (try PythonOperations::same(one, (try reading(caller, second)))) else 0
+            try PythonOperations::same(one, (try reading(caller, second)))
 
-        def share(caller: py::Object, first: i64, second: i64) -> i64 error[NumberingError]:
+        def share(caller: py::Object, first: i64, second: i64) -> bool error[NumberingError]:
             one: py::Object = try reading(caller, first)
-            1 if (try PythonOperations::share(one, (try reading(caller, second)))) else 0
+            try PythonOperations::share(one, (try reading(caller, second)))
 
         def order(caller: py::Object, first: i64, second: i64) -> i64 error[NumberingError]:
             one: py::Object = try reading(caller, first)
@@ -201,51 +201,33 @@ module PythonReadings:
             try PythonCalls::append_new(answers, (try tuple_of(caller, readings, nothing)))
 
 # What Python raises ends the reading.
-handler static AskedReadings(caller: py::Object) for ReadingCaller:
-    def value(slot: i64) -> i64:
-        catch PythonReadings::value(caller, slot):
-            number: number
-            error _: -2
+handler static AskedReadings(caller: py::Object) for SlotReadings:
+    def value(slot: i64) -> i64? error[ProbeError]:
+        try PythonReadings::value(caller, slot) else raise ProbeError.Stopped
 
-    def step(first: i64, second: i64) -> i64:
-        catch PythonReadings::step(caller, first, second):
-            number: number
-            error _: -2
+    def step(first: i64, second: i64) -> i64? error[ProbeError]:
+        try PythonReadings::step(caller, first, second) else raise ProbeError.Stopped
 
-    def meld(how: Melding, first: i64, second: i64) -> i64:
-        catch PythonReadings::meld(caller, how, first, second):
-            number: number
-            error _: -2
+    def meld(how: Melding, first: i64, second: i64) -> i64? error[ProbeError]:
+        try PythonReadings::meld(caller, how, first, second) else raise ProbeError.Stopped
 
-    def turn(ring: i64, first: i64, second: i64) -> i64:
-        catch PythonReadings::turn(caller, ring, first, second):
-            number: number
-            error _: -2
+    def turn(ring: i64, first: i64, second: i64) -> i64? error[ProbeError]:
+        try PythonReadings::turn(caller, ring, first, second) else raise ProbeError.Stopped
 
-    def count(held: i64) -> i64:
-        catch PythonReadings::count(caller, held):
-            number: number
-            error _: -2
+    def count(held: i64) -> i64? error[ProbeError]:
+        try PythonReadings::count(caller, held) else raise ProbeError.Stopped
 
-    def bag(held: view[i64]) -> i64:
-        catch PythonReadings::bag(caller, held):
-            number: number
-            error _: -2
+    def bag(held: view[i64]) -> i64? error[ProbeError]:
+        try PythonReadings::bag(caller, held) else raise ProbeError.Stopped
 
-    def same(first: i64, second: i64) -> i64:
-        catch PythonReadings::same(caller, first, second):
-            told: told
-            error _: -2
+    def same(first: i64, second: i64) -> bool error[ProbeError]:
+        try PythonReadings::same(caller, first, second) else raise ProbeError.Stopped
 
-    def share(first: i64, second: i64) -> i64:
-        catch PythonReadings::share(caller, first, second):
-            told: told
-            error _: -2
+    def share(first: i64, second: i64) -> bool error[ProbeError]:
+        try PythonReadings::share(caller, first, second) else raise ProbeError.Stopped
 
-    def order(first: i64, second: i64) -> i64:
-        catch PythonReadings::order(caller, first, second):
-            sign: sign
-            error _: -2
+    def order(first: i64, second: i64) -> i64 error[ProbeError]:
+        try PythonReadings::order(caller, first, second) else raise ProbeError.Stopped
 
 # One probe read of one observation, straight from its tuple: for this a book and numbers would take longer than the reading.
 module PythonReading:

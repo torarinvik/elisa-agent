@@ -4,7 +4,8 @@ Every way to cut some slots into lines of one length, with one slot the last of 
 The slots that stand before the last are chosen first, then the others of the line of the first slot left, and so on: each
 choice in the order of the slots, the last changing fastest. Then the slots of every line are put in each order.
 """
-include "./joining.elisa.inc"
+include "./relation_errors.elisa"
+include "../internal/relations/probing.elisa"
 
 struct Cutting:
     memory: owned region

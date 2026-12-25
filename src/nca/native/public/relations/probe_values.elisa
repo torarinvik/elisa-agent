@@ -5,8 +5,8 @@ A table gives each value a number, which is that of its reading. The types count
 and there is no step or order between values of two types. The table keeps every value it has met.
 """
 include "std:collections.elisa"
-include "./reading.elisa.inc"
-include "./turning.elisa.inc"
+include "./probe_reading.elisa"
+include "./ring_turns.elisa"
 
 @intrinsic("elisa.f64_to_bits")
 extern reading_number_bits(value: f64) -> u64
@@ -136,12 +136,9 @@ module SlotValues:
 
         def meld(table: mutable ValueTable&, how: Melding, first: i64, second: i64) -> i64 error[ProbeError] can[Memory.Allocate, Abort.Panic]:
             try both_sets(table, first, second)
-            taken: darray[i64] =
-                one_set: view[i64] = rest(table, first)
-                other: view[i64] = rest(table, second)
-                chosen: mutable darray[i64] = [member for member in one_set if (how.both if has(other, member) else how.first_alone)]
-                chosen.extend([member for member in other if how.second_alone and not has(one_set, member)])
-                chosen
+            taken: darray[i64] = [
+                ...[member for member in rest(table, first) if (how.both if has(rest(table, second), member) else how.first_alone)],
+                ...[member for member in rest(table, second) if how.second_alone and not has(rest(table, first), member)]]
             members(table, taken[:])
 
         def turn(table: mutable ValueTable&, ring: i64, first: i64, second: i64) -> i64 error[ProbeError] can[Memory.Allocate, Abort.Panic]:
@@ -160,88 +157,46 @@ module SlotValues:
                 SlotValue.Bag: whole(table, rest(table, held).len.i64())
                 _: raise ProbeError.Unlike
 
-# What readings of an observation come to, which `seen` has the values of by their slots, below 0 for nothing. A call that a
-# value has no answer for ends the reading, and `trouble` has why.
-module ValueReadings:
-    public:
-        def value(table: ValueTable&, seen: view[i64], slot: i64) -> i64 error[ProbeError] can[Abort.Panic]:
-            raise ProbeError.Unplaced if slot < 0 or slot >= seen.len.i64()
-            return Reading::Nothing if seen[slot] < 0
-            raise ProbeError.Malformed if not SlotValues::holds(table, seen[slot])
-            seen[slot]
+# An observation by the numbers that a table gives its values, slot by slot, below 0 for nothing.
+handler static HeldValues(table: mutable ValueTable&, seen: view[i64]) for SlotReadings:
+    def value(slot: i64) -> i64? error[ProbeError]:
+        raise ProbeError.Unplaced if slot < 0 or slot >= seen.len.i64()
+        return null if seen[slot] < 0
+        raise ProbeError.Malformed if not SlotValues::holds(table, seen[slot])
+        seen[slot]
 
-        # Keeps why a reading ends, and says that it does.
-        def ended(reason: ProbeError, trouble: mutable ProbeError&) -> i64:
-            trouble <- reason
-            Reading::Nothing - 1
+    def step(first: i64, second: i64) -> i64? error[ProbeError]:
+        try SlotValues::step(table, first, second)
 
-handler static HeldValues(table: mutable ValueTable&, seen: view[i64], trouble: mutable ProbeError&) for ReadingCaller:
-    def value(slot: i64) -> i64:
-        catch ValueReadings::value(table, seen, slot):
-            reading: reading
-            error reason: ValueReadings::ended(reason, trouble)
+    def meld(how: Melding, first: i64, second: i64) -> i64? error[ProbeError]:
+        try SlotValues::meld(table, how, first, second)
 
-    def step(first: i64, second: i64) -> i64:
-        catch SlotValues::step(table, first, second):
-            reading: reading
-            error reason: ValueReadings::ended(reason, trouble)
+    def turn(ring: i64, first: i64, second: i64) -> i64? error[ProbeError]:
+        try SlotValues::turn(table, ring, first, second)
 
-    def meld(how: Melding, first: i64, second: i64) -> i64:
-        catch SlotValues::meld(table, how, first, second):
-            reading: reading
-            error reason: ValueReadings::ended(reason, trouble)
+    def count(held: i64) -> i64? error[ProbeError]:
+        try SlotValues::count(table, held)
 
-    def turn(ring: i64, first: i64, second: i64) -> i64:
-        catch SlotValues::turn(table, ring, first, second):
-            reading: reading
-            error reason: ValueReadings::ended(reason, trouble)
-
-    def count(held: i64) -> i64:
-        catch SlotValues::count(table, held):
-            reading: reading
-            error reason: ValueReadings::ended(reason, trouble)
-
-    def bag(held: view[i64]) -> i64:
+    def bag(held: view[i64]) -> i64? error[ProbeError]:
         SlotValues::bag(table, held)
 
-    def same(first: i64, second: i64) -> i64:
-        1 if first == second else 0
+    def same(first: i64, second: i64) -> bool error[ProbeError]:
+        first == second
 
-    def share(first: i64, second: i64) -> i64:
-        catch SlotValues::share(table, first, second):
-            shared: 1 if shared else 0
-            error reason: ValueReadings::ended(reason, trouble)
+    def share(first: i64, second: i64) -> bool error[ProbeError]:
+        try SlotValues::share(table, first, second)
 
-    def order(first: i64, second: i64) -> i64:
-        catch SlotValues::order(table, first, second):
-            sign: sign
-            error reason: ValueReadings::ended(reason, trouble)
+    def order(first: i64, second: i64) -> i64 error[ProbeError]:
+        try SlotValues::order(table, first, second)
 
 module ReadingValues:
-    private:
-        # Why a reading ended, by what its caller says of it.
-        def because(reason: ProbeError, trouble: ProbeError) -> ProbeError:
-            trouble if reason == ProbeError.Stopped else reason
-
-        def read(book: ProbeBook&, probes: view[i64], table: mutable ValueTable&, seen: view[i64], trouble: mutable ProbeError&) -> darray[i64] error[ProbeError] can[Memory.Allocate, Abort.Panic]:
-            can ReadingCaller with HeldValues(table, seen, trouble):
-                return try Reading::of(book, probes)
-
-        def kept_by(book: ProbeBook&, lines: ReadLines&, table: mutable ValueTable&, seen: view[i64], trouble: mutable ProbeError&) -> KeptReadings error[ProbeError] can[Memory.Allocate, Abort.Panic]:
-            can ReadingCaller with HeldValues(table, seen, trouble):
-                return try Reading::kept(book, lines)
-
     public:
-        # What some probes read, by the numbers of the values in the table.
+        # What some probes read, by the numbers of the values in the table, below 0 for nothing.
         def of(book: ProbeBook&, probes: view[i64], table: mutable ValueTable&, seen: view[i64]) -> darray[i64] error[ProbeError] can[Memory.Allocate, Abort.Panic]:
-            trouble: mutable ProbeError = ProbeError.Stopped
-            catch read(book, probes, table, seen, &trouble):
-                readings: readings
-                error reason: raise because(reason, trouble)
+            can SlotReadings with HeldValues(table, seen):
+                return try Reading::of(book, probes)
 
         # What the last of some lines keeps.
         def kept(book: ProbeBook&, lines: ReadLines&, table: mutable ValueTable&, seen: view[i64]) -> KeptReadings error[ProbeError] can[Memory.Allocate, Abort.Panic]:
-            trouble: mutable ProbeError = ProbeError.Stopped
-            catch kept_by(book, lines, table, seen, &trouble):
-                counts: counts
-                error reason: raise because(reason, trouble)
+            can SlotReadings with HeldValues(table, seen):
+                return try Reading::kept(book, lines)

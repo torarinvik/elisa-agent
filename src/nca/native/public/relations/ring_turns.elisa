@@ -1,5 +1,5 @@
 """Which turns of a ring of places carry one set of places onto another (THEORY §55.19)."""
-include "../planner/rows.elisa.inc"
+include "../internal/relations/probing.elisa"
 
 module Turning:
     private:

@@ -1,5 +1,5 @@
 """The words that join two names, for a Python caller with the labels and the names."""
-include "./joining.elisa.inc"
+include "../public/relations/name_joining.elisa"
 include "../credit/python_refusals.elisa.inc"
 
 extern PyBool_FromLong(value: i64) -> py::Object?
@@ -58,17 +58,17 @@ module PythonJoining:
                 raise NumberingError.Raised if PyTuple_SetItem(made, at.isize(), (try symbol(labels, number))) != 0
             made
 
-        def add_words(caller: py::Object, labels: py::Object, words: NumberRows&) -> void error[NumberingError] can[Abort.Panic]:
+        def add_words(caller: py::Object, labels: py::Object, words: view[darray[i64]]) -> void error[NumberingError] can[Abort.Panic]:
             given: py::Object = try held(caller, JoiningHeld.Words)
-            for number in 0..<words.ends.count.i64():
-                try PythonCalls::append_new(given, (try word(labels, Rows::row(words, number))))
+            for symbols in words:
+                try PythonCalls::append_new(given, (try word(labels, symbols[:])))
 
         def join_stated(caller: py::Object, statements: py::Object, labels: py::Object, ends: py::Object, most: i64, reach: i64) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
             names: StatedNames = try stated(caller, statements, labels)
             first: i64 = try name_number(caller, (try PythonValues::item(ends, 0)))
             last: i64 = try name_number(caller, (try PythonValues::item(ends, 1)))
             catch Joining::words(names.ones[:], names.twos[:], first, last, most, reach):
-                words: try add_words(caller, labels, &words)
+                words: try add_words(caller, labels, words[:])
                 error _: try PythonRefusals::refuse(try held(caller, JoiningHeld.Refusal))
 
     public:

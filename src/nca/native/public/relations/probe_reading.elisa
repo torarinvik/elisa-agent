@@ -5,32 +5,35 @@ order, their steps and their sets.
 A reading is a number that the caller gives it. 0 and 1 are false and true, 2, 3 and 4 the numbers -1, 0 and 1, and a number
 below 0 is nothing. Where a probe reads nothing of one of its parts, it reads nothing.
 """
-include "./composing.elisa.inc"
+include "./probe_composing.elisa"
 
-effect ReadingCaller:
-    # The value at a slot. This and every other answer is the number of a reading, or -1 for nothing, or less to stop.
-    def value(slot: i64) -> i64
+# An observation, and what its values do. Every answer that is a number is that of a reading, and null is nothing.
+effect SlotReadings:
+    # The value at a slot.
+    def value(slot: i64) -> i64? error[ProbeError]
 
     # The second reading less the first.
-    def step(first: i64, second: i64) -> i64
+    def step(first: i64, second: i64) -> i64? error[ProbeError]
 
     # The set of the members of two sets that a meld takes.
-    def meld(how: Melding, first: i64, second: i64) -> i64
+    def meld(how: Melding, first: i64, second: i64) -> i64? error[ProbeError]
 
     # The turns of a ring that carry the first set of places onto the second.
-    def turn(ring: i64, first: i64, second: i64) -> i64
+    def turn(ring: i64, first: i64, second: i64) -> i64? error[ProbeError]
 
-    def count(held: i64) -> i64
+    # How many members a set has.
+    def count(held: i64) -> i64? error[ProbeError]
 
-    def bag(held: view[i64]) -> i64
+    # The set of some readings.
+    def bag(held: view[i64]) -> i64? error[ProbeError]
 
-    # Whether two readings are the same, or two sets share a member: 1 or 0, or less to stop.
-    def same(first: i64, second: i64) -> i64
+    # Whether two readings are the same, and whether two sets share a member.
+    def same(first: i64, second: i64) -> bool error[ProbeError]
 
-    def share(first: i64, second: i64) -> i64
+    def share(first: i64, second: i64) -> bool error[ProbeError]
 
-    # 1 where the second reading is the greater, -1 where the first is, 0 for neither, and less to stop.
-    def order(first: i64, second: i64) -> i64
+    # 1 where the second reading is the greater, -1 where the first is, 0 for neither.
+    def order(first: i64, second: i64) -> i64 error[ProbeError]
 
 # How many readings lines keep, by the groups of `LineReadings`.
 struct KeptReadings:
@@ -56,7 +59,7 @@ module Reading:
         const Reserved: i64 = 5
 
         # The readings of some probes, each reading asked for once.
-        def of(book: ProbeBook&, probes: view[i64]) -> darray[i64] error[ProbeError] can[ReadingCaller, Memory.Allocate, Abort.Panic]:
+        def of(book: ProbeBook&, probes: view[i64]) -> darray[i64] error[ProbeError] can[SlotReadings, Memory.Allocate, Abort.Panic]:
             raise ProbeError.Malformed if any probe in probes where not Probes::holds(book, probe)
             readings: darray[i64] =
                 wanted: darray[bool] = Probes::needed(book, probes)
@@ -78,7 +81,7 @@ module Reading:
         # made in some way, or not turned alike, does not turn on the last slot and is counted in the last group. What a line
         # holds between its slots is counted as fixing the last where the slots before it hold all but one of it. A reading that
         # the lines before differ in, or that is nothing in one of them, says nothing of the last.
-        def kept(book: ProbeBook&, read: ReadLines&) -> KeptReadings error[ProbeError] can[ReadingCaller, Memory.Allocate, Abort.Panic]:
+        def kept(book: ProbeBook&, read: ReadLines&) -> KeptReadings error[ProbeError] can[SlotReadings, Memory.Allocate, Abort.Panic]:
             readings: darray[i64] = try of(book, read.probes[:])
             for place in 0..<read.size |counts: i64[3] = []| -> KeptReadings{fixing: counts[0], counting: counts[1], loose: counts[2]}:
                 if try agreed(readings[:read.lines * read.size], read.size, place):
@@ -86,39 +89,35 @@ module Reading:
                     counts[group] <- counts[group] + 1
 
     private:
-        def answered(reading: i64) -> i64 error[ProbeError]:
-            raise ProbeError.Stopped if reading < Nothing
-            reading
+        # The number of an answer, which is below 0 for nothing.
+        def answered(reading: i64?) -> i64:
+            get reading else Nothing
 
-        def told(answer: i64) -> bool error[ProbeError]:
-            raise ProbeError.Stopped if answer < 0
-            answer != 0
+        def truth(answer: bool) -> i64:
+            1 if answer else False
 
-        def truth(answer: i64) -> i64 error[ProbeError]:
-            1 if (try told(answer)) else False
-
-        def compared(first: i64, second: i64) -> i64 error[ProbeError] can[ReadingCaller]:
-            sign: i64 = ReadingCaller.order(first, second)
-            raise ProbeError.Stopped if sign < -1
+        def compared(first: i64, second: i64) -> i64 error[ProbeError] can[SlotReadings]:
+            sign: i64 = try SlotReadings.order(first, second)
+            raise ProbeError.Malformed if sign < -1 or sign > 1
             Zero + sign
 
-        def bagged(book: ProbeBook&, readings: view[i64], probe: i64) -> i64 error[ProbeError] can[ReadingCaller, Memory.Allocate, Abort.Panic]:
+        def bagged(book: ProbeBook&, readings: view[i64], probe: i64) -> i64 error[ProbeError] can[SlotReadings, Memory.Allocate, Abort.Panic]:
             held: darray[i64] = [readings[part] for part in Probes::parts(book, probe)]
-            try answered(ReadingCaller.bag(held[:]))
+            answered(try SlotReadings.bag(held[:]))
 
         # What a probe reads, where `readings` has what the probes before it do.
-        def read(book: ProbeBook&, readings: view[i64], probe: i64) -> i64 error[ProbeError] can[ReadingCaller, Memory.Allocate, Abort.Panic]:
+        def read(book: ProbeBook&, readings: view[i64], probe: i64) -> i64 error[ProbeError] can[SlotReadings, Memory.Allocate, Abort.Panic]:
             parts: view[i64] = Probes::parts(book, probe)
             return Nothing if any part in parts where readings[part] < 0
             match Probes::kind(book, probe):
-                ProbeKind.Value: try answered(ReadingCaller.value(Probes::detail(book, probe)))
-                ProbeKind.Same: try truth(ReadingCaller.same(readings[parts[0]], readings[parts[1]]))
+                ProbeKind.Value: answered(try SlotReadings.value(Probes::detail(book, probe)))
+                ProbeKind.Same: truth(try SlotReadings.same(readings[parts[0]], readings[parts[1]]))
                 ProbeKind.Order: try compared(readings[parts[0]], readings[parts[1]])
-                ProbeKind.Step: try answered(ReadingCaller.step(readings[parts[0]], readings[parts[1]]))
-                ProbeKind.Meld: try answered(ReadingCaller.meld(Probes::melding(book, probe), readings[parts[0]], readings[parts[1]]))
-                ProbeKind.Turn: try answered(ReadingCaller.turn(Probes::detail(book, probe), readings[parts[0]], readings[parts[1]]))
-                ProbeKind.Share: try truth(ReadingCaller.share(readings[parts[0]], readings[parts[1]]))
-                ProbeKind.Count: try answered(ReadingCaller.count(readings[parts[0]]))
+                ProbeKind.Step: answered(try SlotReadings.step(readings[parts[0]], readings[parts[1]]))
+                ProbeKind.Meld: answered(try SlotReadings.meld(Probes::melding(book, probe), readings[parts[0]], readings[parts[1]]))
+                ProbeKind.Turn: answered(try SlotReadings.turn(Probes::detail(book, probe), readings[parts[0]], readings[parts[1]]))
+                ProbeKind.Share: truth(try SlotReadings.share(readings[parts[0]], readings[parts[1]]))
+                ProbeKind.Count: answered(try SlotReadings.count(readings[parts[0]]))
                 ProbeKind.Bag: try bagged(book, readings, probe)
 
         # The readings of every line, group after group and line after line.
@@ -136,22 +135,22 @@ module Reading:
                 asked.extend(Probes::parts(book, probe)) if Probes::kind(book, probe) is ProbeKind.Bag
 
         # Whether every line reads the same, and something.
-        def agreed(readings: view[i64], size: usize, place: usize) -> bool error[ProbeError] can[ReadingCaller, Abort.Panic]:
+        def agreed(readings: view[i64], size: usize, place: usize) -> bool error[ProbeError] can[SlotReadings, Abort.Panic]:
             return false if readings[place] < 0
             for line in 1..<readings.len / size:
                 other: i64 = readings[line * size + place]
                 return false if other < 0
-                return false if not try told(ReadingCaller.same(other, readings[place]))
+                return false if not (try SlotReadings.same(other, readings[place]))
             true
 
         # Whether the slots of a line before its last hold all but one of what the line does, by what is read of each.
-        def last_alone(held: view[i64]) -> bool error[ProbeError] can[ReadingCaller, Abort.Panic]:
+        def last_alone(held: view[i64]) -> bool error[ProbeError] can[SlotReadings, Abort.Panic]:
             for one in held[:held.len - 1]:
-                return false if try told(ReadingCaller.same(held[held.len - 1], one))
+                return false if try SlotReadings.same(held[held.len - 1], one)
             true
 
         # The group that a reading kept by every line counts in.
-        def group_of(book: ProbeBook&, read: ReadLines&, readings: view[i64], place: usize) -> usize error[ProbeError] can[ReadingCaller, Abort.Panic]:
+        def group_of(book: ProbeBook&, read: ReadLines&, readings: view[i64], place: usize) -> usize error[ProbeError] can[SlotReadings, Abort.Panic]:
             return 2 if readings[place] == False
             _ =
                 last_line: view[i64] = read.probes[(read.lines - 1) * read.size:read.lines * read.size]

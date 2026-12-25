@@ -4,19 +4,24 @@ What follows a line of values, from the line alone (THEORY §60.7, §60.8).
 The steps between neighbours are a line one shorter, and the steps between those another, each taken in one of the
 caller's ways. A line of steps is alike at a stride when each step is the same as the one that many before it, and is then
 continued by the step a stride back, and each line above by the step so found. Values are the caller's and have numbers.
+
+    next: i64? = try Continuing::continued(values.len.i64(), ways, strides)
+
+The program handles `LineSteps` and gives each value that a step or a lead makes a number.
 """
-include "./joining.elisa.inc"
+include "./relation_errors.elisa"
+include "../internal/relations/probing.elisa"
 
-effect LineCaller:
-    # The step of a way from one value to the next, the place of the step in its line counted from 1: the number of a value,
-    # -1 for none, or less to stop.
-    def step(way: i64, first: i64, second: i64, place: i64) -> i64
+# The program's ways to step from one value to another, and which values are the same.
+effect LineSteps:
+    # The step of a way from one value to the next, or null for none. `place` is that of the step in its line, from 1.
+    def step(way: i64, first: i64, second: i64, place: i64) -> i64? error[RelationError]
 
-    # The value that a step leads to from a value.
-    def lead(way: i64, last: i64, by: i64, place: i64) -> i64
+    # The value that a step of a way leads to from the last one, as the step at a place of its line.
+    def lead(way: i64, last: i64, by: i64, place: i64) -> i64 error[RelationError]
 
-    # Whether two values are the same, 1 or 0, or less to stop.
-    def alike(first: i64, second: i64) -> i64
+    # Whether two values are the same.
+    def alike(first: i64, second: i64) -> bool error[RelationError]
 
 # Lines of steps: their values, the line that each was stepped from or -1 and the way.
 struct SteppedLines:
@@ -32,28 +37,23 @@ struct FoundNext:
 
 module Continuing:
     private:
-        def told(answer: i64) -> i64 error[RelationError]:
-            raise RelationError.Stopped if answer < 0
-            answer
-
         # What follows the first line if a step follows this one.
-        def unwound(lines: SteppedLines&, line: i64, step: i64) -> i64 error[RelationError] can[LineCaller, Abort.Panic]:
+        def unwound(lines: SteppedLines&, line: i64, step: i64) -> i64 error[RelationError] can[LineSteps, Abort.Panic]:
             while lines.above[at] >= 0 |at: i64 = line, by: i64 = step| -> by:
                 above: i64 = lines.above[at]
                 by <-
                     size: i64 = Rows::size(&lines.values, above)
-                    try told(LineCaller.lead(lines.ways[at], Rows::at(&lines.values, above, size - 1), by, size))
+                    try LineSteps.lead(lines.ways[at], Rows::at(&lines.values, above, size - 1), by, size)
                 at <- above
 
         # Adds the steps of a line in one way. False where there is none, or some step is missing.
-        def add_steps(lines: mutable SteppedLines&, above: i64, way: i64) -> bool error[RelationError] can[LineCaller, Memory.Allocate, Abort.Panic]:
+        def add_steps(lines: mutable SteppedLines&, above: i64, way: i64) -> bool error[RelationError] can[LineSteps, Memory.Allocate, Abort.Panic]:
             for place in 1..<Rows::size(&lines.values, above) |lines, whole: bool = true, first: usize = lines.values.values.count| -> (whole and lines.values.values.count > first):
-                step: i64 = LineCaller.step(way, Rows::at(&lines.values, above, place - 1), Rows::at(&lines.values, above, place), place)
-                raise RelationError.Stopped if step < -1
+                step: i64 = get (try LineSteps.step(way, Rows::at(&lines.values, above, place - 1), Rows::at(&lines.values, above, place), place)) else -1
                 whole <- whole and step >= 0
                 lines.values.values.push(step)
 
-        def settled(lines: mutable SteppedLines&, above: i64, way: i64) -> bool error[RelationError] can[LineCaller, Memory.Allocate, Abort.Panic]:
+        def settled(lines: mutable SteppedLines&, above: i64, way: i64) -> bool error[RelationError] can[LineSteps, Memory.Allocate, Abort.Panic]:
             first: usize = lines.values.values.count
             whole: bool = try add_steps(lines, above, way)
             settle(lines, above, way, first, whole)
@@ -69,13 +69,13 @@ module Continuing:
             true
 
         # Whether a line is alike at a stride.
-        def repeats(lines: SteppedLines&, line: i64, stride: i64) -> bool error[RelationError] can[LineCaller, Abort.Panic]:
+        def repeats(lines: SteppedLines&, line: i64, stride: i64) -> bool error[RelationError] can[LineSteps, Abort.Panic]:
             for place in stride..<Rows::size(&lines.values, line):
-                return false if (try told(LineCaller.alike(Rows::at(&lines.values, line, place), Rows::at(&lines.values, line, place - stride)))) == 0
+                return false if not (try LineSteps.alike(Rows::at(&lines.values, line, place), Rows::at(&lines.values, line, place - stride)))
             true
 
         # The best of what was found and what the last line shows, `depth` steppings from the first.
-        def shown(lines: SteppedLines&, depth: i64, strides: i64, before: FoundNext) -> FoundNext error[RelationError] can[LineCaller, Abort.Panic]:
+        def shown(lines: SteppedLines&, depth: i64, strides: i64, before: FoundNext) -> FoundNext error[RelationError] can[LineSteps, Abort.Panic]:
             line: i64 = lines.above.count.i64() - 1
             size: i64 = Rows::size(&lines.values, line)
             for stride in 1..<(strides if strides < size - 1 else size - 1) + 1 |found: FoundNext = before| -> found:
@@ -88,10 +88,10 @@ module Continuing:
             found.value < 0 or found.terms > depth + 2 or (found.terms == depth + 2 and found.stride > 1)
 
     public:
-        # The number of the value that follows those from 0 to `count` - 1, or -1 where there is none.
-        def continued(count: i64, ways: i64, strides: i64) -> i64 error[RelationError] can[LineCaller, Memory.Allocate, Abort.Panic]:
+        # The number of the value that follows those from 0 to `count` - 1, or null where there is none.
+        def continued(count: i64, ways: i64, strides: i64) -> i64? error[RelationError] can[LineSteps, Memory.Allocate, Abort.Panic]:
             raise RelationError.Malformed if count < 0 or ways < 0
-            return -1 if count == 0
+            return null if count == 0
             lines: mutable SteppedLines = SteppedLines{values: NumberRows{values: [value for value in 0..<count], ends: [count]}, above: [-1], ways: [-1]}
             nothing: FoundNext = FoundNext{terms: 0, stride: 0, value: -1}
             while line < lines.above.count.i64() |lines, line: i64 = 0, depth: i64 = 0, level: i64 = 0, found: FoundNext = nothing, bottom: i64 = -1| -> (found.value if found.value >= 0 else bottom if bottom >= 0 else 0):

@@ -4,8 +4,7 @@ Relations composed from values and steps, of which those are taken that judgemen
 The numbers composed are each value, the step between two values and, where they are deep, the step from a value to such a step.
 A relation is whether two of them are the same. Its name costs the logarithm of how many relations have its size.
 """
-include "./composing.elisa.inc"
-include "./sameness.elisa.inc"
+include "./probe_composing.elisa"
 
 # A number composed of the values at some places of a situation: that at `held`, less those at `less` and `less_again` where
 # these are not below 0.

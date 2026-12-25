@@ -1,5 +1,5 @@
 """Probes as a Python caller has them: tuples that begin with the name of their kind."""
-include "./moving.elisa.inc"
+include "../public/relations/probe_moving.elisa"
 include "../credit/python_refusals.elisa.inc"
 
 extern Py_EnterRecursiveCall(place: cstr) -> i32

@@ -1,0 +1,8 @@
+"""
+What can keep relations from being found: `name_joining.elisa`, `line_continuing.elisa` and `slot_cuts.elisa`.
+"""
+error RelationError:
+    # Numbers do not fit together, or a limit is negative.
+    Malformed
+    # The program could not go on.
+    Stopped

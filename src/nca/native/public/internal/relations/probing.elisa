@@ -1,0 +1,7 @@
+"""
+Not an interface: programs neither include this file nor name anything it brings, which changes without notice.
+
+Tables of words and rows of numbers, and the search for samenesses that judgements pay for.
+"""
+include "../planning/numbered_rows.elisa"
+include "../../../relations/sameness.elisa.inc"
