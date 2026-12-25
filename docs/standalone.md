@@ -14,7 +14,8 @@ command` makes it too:
 It is `src/nca/native/elisa-agent-build`. `python -m nca.native` runs it with the same words for its own interpreter, and
 Elisa programs build libraries with `LibraryBuilds` (`native/building/builds.elisa.inc`). It builds what changed since the
 last build and says how many products it built and kept; `--rebuild` builds everything, as after another linker or other
-headers of Python, which it does not notice.
+headers of Python, which it does not notice. It builds as many products at once as the machine has fast cores, eight at most,
+or as `--jobs` says, and puts them in place after all of them have been built.
 
 ## By capability
 
