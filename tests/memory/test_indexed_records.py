@@ -1256,9 +1256,9 @@ def test_parts_of_records_are_read_together(store: IndexedStore, left: slice, ri
         for part, (data, ends) in zip(parts, page, strict=True):
             assert data == b"".join(value[part] for value in values)
             assert list(ends) == list(accumulate(len(value[part]) for value in values))
-        filled = channel.payload_columns(keys[:2], left, right, filled=True)
+        filled = channel.payload_columns(keys[:2], left, right, filled="every part is needed")
         if any(not value[part] for value in values[:2] for part in (left, right)):
-            with pytest.raises(ValueError, match="no bytes"):
+            with pytest.raises(ValueError, match="every part is needed"):
                 next(filled)
         else:
             assert len(next(filled)) == 2
