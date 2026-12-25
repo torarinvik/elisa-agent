@@ -1,0 +1,20 @@
+"""Numbers between a Python caller and the kernels: what a caller gives, as memory that the kernels read (`nca/buffers.py`)."""
+include "./buffers/python_numbers_given.elisa.inc"
+
+# Whether each number is finite.
+def finite_numbers(numbers: view[f64]) -> bool can[Abort.Panic]:
+    infinity: f64 = 1.0 / 0.0
+    all number in numbers where number > -infinity and number < infinity
+
+# Writes the numbers at some places, unless one of these is none of a table's.
+def picked_numbers(table: view[i64], places: view[i64], output: mutable view[i64]) -> bool can[Abort.Panic]:
+    return false if output.len != places.len or any place in places where place < 0 or place >= table.len.i64()
+    output[:] <- [table[place] for place in places]
+    true
+
+export pymodule buffers:
+    fn read_numbers
+    fn empty_rows
+    fn greatest_places
+    fn finite_numbers
+    fn picked_numbers

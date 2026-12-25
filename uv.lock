@@ -289,15 +289,15 @@ wheels = [
 name = "nca"
 version = "0.1.7"
 source = { editable = "." }
-dependencies = [
-    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
-    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
-    { name = "torch" },
-]
 
 [package.dev-dependencies]
 build = [
     { name = "hatchling" },
+]
+comparison = [
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "torch" },
 ]
 dev = [
     { name = "packaging" },
@@ -305,13 +305,13 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [
-    { name = "numpy", specifier = ">=1.24" },
-    { name = "torch", specifier = ">=2.4" },
-]
 
 [package.metadata.requires-dev]
 build = [{ name = "hatchling" }]
+comparison = [
+    { name = "numpy", specifier = ">=1.24" },
+    { name = "torch", specifier = ">=2.4" },
+]
 dev = [
     { name = "packaging", specifier = ">=24" },
     { name = "pytest", specifier = ">=8" },

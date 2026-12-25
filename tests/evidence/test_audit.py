@@ -38,7 +38,6 @@ class Overconfident:
 
 
 def test_recalibration_refits_and_attests_an_overconfident_expert() -> None:
-    torch = pytest.importorskip("torch")
     from nca.ladder import Calibrated, Rung, attested
 
     rng = random.Random(1)
@@ -56,7 +55,7 @@ def test_recalibration_refits_and_attests_an_overconfident_expert() -> None:
     assert after.reported == pytest.approx(after.failures, rel=0.25)
     refit = attested(expert, attestation)
     assert refit.temperature() > 1.0  # Softened.
-    assert torch.is_tensor(refit.observe(values[0]))
+    assert refit.observe(values[0]).shape == (3,)
 
 
 class Guesser:

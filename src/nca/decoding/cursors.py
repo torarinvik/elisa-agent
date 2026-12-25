@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from typing import TypeVar
-
-import numpy as np
+from typing import Any, TypeVar
 
 from nca import decoding as _api
+from nca.buffers import copied, doubles, flat, kept, room, row as row_of, wholes
 from nca.held import Held
-from nca.priors import _kernel
+from nca.priors import Rows, _integer_symbols, _kernel
 
 Answer = TypeVar("Answer")
 _WIDEST = 2**60
@@ -24,48 +23,47 @@ class Split(Held, settled=("alphabet",)):
     counter values within ``half`` of ``centre[k]`` at position ``k``, a band
     fixed for the object's lifetime. A kernel keeps the vectors."""
 
-    def __init__(self, log_probs: np.ndarray, alphabet: Sequence[int] = (0, 1, 2),
+    def __init__(self, log_probs: Rows, alphabet: Sequence[int] = (0, 1, 2),
                  centre: Sequence[int] | None = None, half: int | None = None) -> None:
-        self.log_probs = np.array(log_probs, dtype=np.float64, order="C")
+        self.log_probs = copied(doubles(log_probs))
         self.alphabet = tuple(alphabet)
         if (self.log_probs.ndim != 2 or not self.alphabet
                 or self.log_probs.shape[1] != len(self.alphabet)
-                or any(not isinstance(a, (int, np.integer)) or a < 0 for a in self.alphabet)
-                or np.any(np.isnan(self.log_probs)) or np.any(np.isposinf(self.log_probs))):
+                or not _api._valid_arities(self.alphabet)
+                or not _kernel().valid_log_weights(flat(self.log_probs))):
             raise ValueError("requires rows of finite or negative-infinite weights over nonnegative arities")
         m = len(self.log_probs)
-        self.arities = _api._native_format_symbols(alphabet, m)
-        self.arities.flags.writeable = False
-        middle, reach = np.empty(0, dtype=np.int64), 0
+        self.arities = kept(_api._native_format_symbols(alphabet, m))
+        middle, reach = wholes(()), 0
         if centre is not None or half is not None:
-            if (centre is None or not isinstance(half, (int, np.integer)) or not 0 <= half <= _WIDEST // 2
+            if (centre is None or not _integer_symbols((half,)) or not 0 <= half <= _WIDEST // 2
                     or len(centre) != m + 1
-                    or any(not isinstance(c, (int, np.integer)) for c in centre)):
+                    or not _integer_symbols(centre)):
                 raise ValueError("band requires an integer centre per row and nonnegative half-width up to 2**59")
-            middle, reach = np.array([max(-_WIDEST, min(_WIDEST, int(c))) for c in centre], dtype=np.int64), int(half)
-        limits = _kernel().band_limits(self.log_probs.reshape(-1), self.arities, middle, reach)
-        self.low, self.high = (np.array(limits[end], dtype=np.int64) for end in ("low", "high"))
+            middle, reach = wholes([max(-_WIDEST, min(_WIDEST, int(c))) for c in centre]), int(half)
+        limits = _kernel().band_limits(flat(self.log_probs), self.arities, middle, reach)
+        self.low, self.high = (wholes(limits[end]) for end in ("low", "high"))
         self._open()
 
     def _open(self) -> None:
         native = _kernel()
         try:
-            self._cursor = native.open_cursor(self.log_probs.reshape(-1), self.arities, self.low, self.high)
+            self._cursor = native.open_cursor(flat(self.log_probs), self.arities, self.low, self.high)
         except native.DecodingError as error:
             raise _api._native_refusal(error, "format decoding") from None
 
     def _place(self, k: int) -> int:
-        if not isinstance(k, (int, np.integer)) or not 0 <= k < len(self.log_probs):
+        if not _integer_symbols((k,)) or not 0 <= k < len(self.log_probs):
             raise IndexError("symbol index is out of range")
         return int(k)
 
-    def scores(self, k: int, row: np.ndarray) -> tuple[float, float]:
+    def scores(self, k: int, row: Any) -> tuple[float, float]:
         """``log Z`` and the best log weight with symbol ``k``'s log weights
         replaced by ``row``, from the vectors before and after it."""
-        place, row = self._place(k), np.asarray(row, dtype=np.float64)
+        place, row = self._place(k), doubles(row)
         try:
             if row.ndim == 1:
-                score = _kernel().cursor_scores(self._cursor, place, np.ascontiguousarray(row))
+                score = _kernel().cursor_scores(self._cursor, place, row)
                 return score["log_z"], score["log_x"]
         except _kernel().DecodingError as error:
             if error.variant not in ("Shape", "Malformed"):
@@ -83,7 +81,7 @@ class Split(Held, settled=("alphabet",)):
             raise _api._native_refusal(error, "format decoding") from None
         return found["log_weight"], tuple(found["arities"])
 
-    def climb(self, k: int, row: np.ndarray) -> tuple[float, float]:
+    def climb(self, k: int, row: Any) -> tuple[float, float]:
         """Replace symbol ``k``'s log weights by ``row`` and return the new
         ``log Z`` and best log weight. Vectors that depend on symbol ``k`` (forward
         after it, backward before it) stop being current."""
@@ -91,9 +89,10 @@ class Split(Held, settled=("alphabet",)):
         self._keep(int(k), row)
         return result
 
-    def _keep(self, k: int, row: np.ndarray) -> None:
-        self.log_probs[k] = row
-        _kernel().cursor_replace(self._cursor, k, self.log_probs[k])
+    def _keep(self, k: int, row: Any) -> None:
+        kept_row = row_of(self.log_probs, k)
+        kept_row[:] = doubles(row)
+        _kernel().cursor_replace(self._cursor, k, kept_row)
 
 
 class CertifiedSplit(Held, settled=("alphabet",), decided=("normalizer", "result")):
@@ -103,16 +102,16 @@ class CertifiedSplit(Held, settled=("alphabet",), decided=("normalizer", "result
     §23.3–23.4), none above 2 ** 31 - 1. A kernel keeps the cursor and its certificate.
     """
 
-    def __init__(self, log_probs: np.ndarray, alphabet: Sequence[int] = (0, 1, 2),
+    def __init__(self, log_probs: Rows, alphabet: Sequence[int] = (0, 1, 2),
                  slack: float = 1e-4) -> None:
         if not 0 < slack < 1:
             raise ValueError("slack must be strictly between zero and one")
-        self.log_probs = np.array(log_probs, dtype=np.float64, order="C")
+        self.log_probs = copied(doubles(log_probs))
         self.alphabet = tuple(alphabet)
         if (self.log_probs.ndim != 2 or not len(self.log_probs)
                 or self.log_probs.shape[1] != len(alphabet) or not self.alphabet
                 or len(set(self.alphabet)) != len(self.alphabet)
-                or any(not isinstance(a, (int, np.integer)) or a < 0 for a in alphabet)):
+                or not _api._valid_arities(self.alphabet)):
             raise ValueError("requires nonempty rows over distinct nonnegative arities")
         self.slack = slack
         self._open()
@@ -122,7 +121,7 @@ class CertifiedSplit(Held, settled=("alphabet",), decided=("normalizer", "result
             raise ValueError(f"a certified band counts arities up to {_api._LARGEST_NATIVE_ARITY}")
         native = _kernel()
         try:
-            self._band = native.open_band(self.log_probs.reshape(-1), np.array(self.alphabet, dtype=np.int64),
+            self._band = native.open_band(flat(self.log_probs), wholes(self.alphabet),
                                           self.slack)
         except native.DecodingError as error:
             self._validate(self.log_probs)
@@ -144,35 +143,35 @@ class CertifiedSplit(Held, settled=("alphabet",), decided=("normalizer", "result
         return _kernel().band_upper(self._band)
 
     @staticmethod
-    def _validate(rows: np.ndarray) -> None:
-        if (np.any(np.isnan(rows)) or np.any(rows > 0)
-                or np.any(np.exp(rows).sum(axis=-1) > 1 + 1e-12)):
+    def _validate(rows: memoryview) -> None:
+        if not _kernel().rows_within_one(flat(rows), rows.shape[-1]):
             raise ValueError("rows must contain log probabilities with mass at most one")
 
-    def _checked(self, k: int, row: np.ndarray | None) -> tuple[int, np.ndarray]:
+    def _checked(self, k: int, row: Any | None) -> tuple[int, memoryview]:
         """A place and the row to put there, or an empty one to leave what is there."""
-        inside = isinstance(k, (int, np.integer)) and 0 <= k < len(self.log_probs)
+        inside = _integer_symbols((k,)) and 0 <= k < len(self.log_probs)
         if row is not None:
-            row = np.asarray(row, dtype=np.float64)
+            row = doubles(row)
             if row.shape != (len(self.alphabet),):
                 raise ValueError("row width must match the alphabet")
             if not inside:
                 self._validate(row)
         if not inside:
             raise IndexError("symbol index is out of range")
-        return int(k), _NO_ROW if row is None else np.ascontiguousarray(row)
+        return int(k), _NO_ROW if row is None else row
 
-    def _asked(self, kernel: Callable[..., Answer], k: int, row: np.ndarray | None) -> Answer:
+    def _asked(self, kernel: Callable[..., Answer], k: int, row: Any | None) -> Answer:
         place, given = self._checked(k, row)
         try:
             answer = kernel(self._band, place, given)
         except _kernel().DecodingError as error:
-            self._validate(given)
+            if row is not None:
+                self._validate(given)
             # The row may have been taken before a certificate failed.
-            self.log_probs[place] = _kernel().band_row(self._band, place)
+            row_of(self.log_probs, place)[:] = doubles(_kernel().band_row(self._band, place))
             raise _api._native_refusal(error, "format decoding") from None
         if row is not None:
-            self.log_probs[place] = given
+            row_of(self.log_probs, place)[:] = given
         return answer
 
     def normalizer(self, k: int = 0) -> float | None:
@@ -199,14 +198,14 @@ class CertifiedSplit(Held, settled=("alphabet",), decided=("normalizer", "result
         except _kernel().DecodingError as error:
             raise _api._native_refusal(error, "format") from None
 
-    def climb(self, k: int, row: np.ndarray) -> _api.Banded | None:
+    def climb(self, k: int, row: Any) -> _api.Banded | None:
         """Replace one probability row and certify a maximum and its risk."""
         found = self._asked(_kernel().band_result, k, row)
         return None if found is None else _api._banded(found)
 
-    def climb_normalizer(self, k: int, row: np.ndarray) -> float | None:
+    def climb_normalizer(self, k: int, row: Any) -> float | None:
         """Replace one probability row and certify only the normalizer."""
         return self._asked(_kernel().band_bound, k, row)
 
 
-_NO_ROW = np.empty(0)
+_NO_ROW = room("d", 0)

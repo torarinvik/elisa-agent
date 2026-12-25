@@ -6,14 +6,13 @@ from collections.abc import Sequence
 import json
 from typing import Any
 
-import torch
-
 from nca.abi import Module
+from nca.buffers import doubles
 from nca.objects import Attestation, Ref, canonical
 from nca import ladder as _ladder
 
 
-def recalibrated(rungs: Sequence[_ladder.Rung], values: Sequence[Any], labels: torch.Tensor,
+def recalibrated(rungs: Sequence[_ladder.Rung], values: Sequence[Any], labels: Sequence[int],
                  ) -> list[_ladder.Rung]:
     """Copies of ``rungs`` calibrated on other held-out data, such as a
     teacher-labeled audit from the deployment distribution."""
@@ -36,7 +35,7 @@ class Calibrated:
         return tuple(self.rung.reading(self.rung.observe(value)).tolist())
 
     def risk(self, output: Sequence[float], *inputs: Any) -> float:
-        return _ladder.risk(torch.tensor(output, dtype=torch.float64))
+        return _ladder.risk(doubles(output))
 
 
 def calibration(rung: _ladder.Rung, subject: Ref, decisions: Sequence[_ladder.Decision] = (),

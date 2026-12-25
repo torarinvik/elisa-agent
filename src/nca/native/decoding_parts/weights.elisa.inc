@@ -74,6 +74,10 @@ module FormatSymbols:
         def nonnegative(symbols: view[i64]) -> bool can[Abort.Panic]:
             all symbol in symbols where symbol >= 0
 
+        # Whether each edge of an automaton leads to one of its states, or nowhere, which is -1.
+        def leads_to_states(transitions: view[i64], states: i64) -> bool can[Abort.Panic]:
+            all next in transitions where next >= -1 and next < states
+
 # Whether rows of probabilities, or of their logs, are normalized.
 module NormalizedRows:
     private:
@@ -93,7 +97,23 @@ module NormalizedRows:
                     total += exp(value)
             total >= 1.0 - 9.0e-13 and total <= 1.0 + 9.0e-13
 
+        def share_row(row: view[f64]) -> bool can[Abort.Panic]:
+            total: f64 =
+                for value in row |total: f64 = 0.0| -> total:
+                    return false if not (value <= 0.0)
+                    total += exp(value)
+            total <= 1.0 + 1.0e-12
+
     public:
+        # Whether rows are log probabilities of some of the alternatives, whose sum is at most one.
+        def within_one(rows: view[f64], width: i64) -> bool can[Abort.Panic]:
+            return false if width < 1 or rows.len.i64() % width != 0
+            all row in 0..<rows.len.i64() / width where share_row(rows[row * width:(row + 1) * width])
+
+        def logarithms(chances: view[f64], output: mutable view[f64]) -> void can[Abort.Panic]:
+            requires chances.len == output.len
+            output[:] <- [log(chance) for chance in chances]
+
         # Accept only rows comfortably inside the normalization tolerance. A false
         # result asks the caller to run its full validator, including boundary cases.
         def fast(rows: view[f64], base: view[f64]) -> bool can[Abort.Panic]:

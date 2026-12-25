@@ -9,14 +9,14 @@ the sorts are the caller's.
 leave candidates level (§60.5).
 """
 
+from array import array
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from operator import attrgetter
 from random import Random
 from typing import Any, Protocol
 
-import numpy as np
-
 from nca import native
+from nca.buffers import flat, room, wholes
 from nca.held import Held
 from nca.learning.inquiry import Inquiry
 
@@ -102,28 +102,32 @@ class CodedWhole:
         learner._expect_codes()
         self.learner, self.together = learner, together
 
-    def _asked(self, function: str, rows: np.ndarray, names: np.ndarray, ends: np.ndarray, *rest: Any) -> None:
+    def _asked(self, function: str, rows: Any, names: Any, ends: Any, *rest: Any) -> None:
         kernel = self.learner._kernel
-        if rows.dtype != np.int64 or rows.ndim != 2 or rows.shape[1] != len(self.learner.probes):
+        try:
+            codes, numbers, places = wholes(rows), wholes(names), wholes(ends)
+        except (TypeError, OverflowError) as error:
+            raise ValueError(f"the parts are int64 rows of {len(self.learner.probes)} readings, and their names and the ends of the "
+                             "wholes whole numbers") from error
+        if codes.ndim != 2 or codes.shape[1] != len(self.learner.probes):
             raise ValueError(f"the parts are int64 rows of {len(self.learner.probes)} readings")
         try:
-            getattr(kernel, function)(self.learner._learner, np.ascontiguousarray(names, dtype=np.int64),
-                                      np.ascontiguousarray(ends, dtype=np.int64), np.ascontiguousarray(rows).ravel(), *rest)
+            getattr(kernel, function)(self.learner._learner, numbers, places, flat(codes), *rest)
         except kernel.PartError as error:
             raise ValueError("the parts, their codes and names and the ends of the wholes do not fit") from error
 
-    def against(self, rows: np.ndarray, names: np.ndarray, ends: np.ndarray, actions: Sequence[Hashable]) -> np.ndarray:
+    def against(self, rows: Any, names: Any, ends: Any, actions: Sequence[Hashable]) -> memoryview:
         """For each whole the two numbers of ``Whole.against``, in a row."""
-        numbers = np.fromiter(map(self.learner._numbers.__getitem__, actions), dtype=np.int64, count=len(actions))
-        against = np.zeros((len(numbers), 2))
-        self._asked("wholes_weigh", rows, names, ends, numbers, against.ravel())
+        numbers = array("q", map(self.learner._numbers.__getitem__, actions))
+        against = room("d", len(numbers), 2)
+        self._asked("wholes_weigh", rows, names, ends, numbers, flat(against))
         return against
 
-    def correct(self, rows: np.ndarray, names: np.ndarray, ends: np.ndarray, action: Hashable) -> None:
+    def correct(self, rows: Any, names: Any, ends: Any, action: Hashable) -> None:
         """``Whole.correct`` of two wholes, the one proposed and the right one."""
         self._taught("wholes_correct", rows, names, ends, self.learner._numbers[action], self.together)
 
-    def study(self, rows: np.ndarray, names: np.ndarray, ends: np.ndarray, right: int, action: Hashable) -> None:
+    def study(self, rows: Any, names: Any, ends: Any, right: int, action: Hashable) -> None:
         self._taught("wholes_study", rows, names, ends, right, self.learner._numbers[action])
 
     def _taught(self, function: str, *asked: Any) -> None:

@@ -533,7 +533,7 @@ def test_bulk_catalog_encoding_preserves_label_order_and_failure(
     assert calls == [4, 4]
     assert lookups == ["second", "first", "second"]
     np.testing.assert_array_equal(prepared._codes, [0, 1, 0, 1])
-    assert not prepared._codes.flags.writeable
+    assert prepared._codes.readonly
 
     lookups.clear()
     equal = "".join(("sec", "ond"))
@@ -557,7 +557,7 @@ def test_replay_bounds_selected_storage_without_truncating_candidates(limit: int
         assert result.view.tolist() == ([] if limit == 0 else [4])
         assert result.lengths.tolist() == [len(result.view)] * 2
         if limit in (0, 1):
-            assert result.view.flags.owndata
+            assert result.view.nbytes == memoryview(result.view.obj).nbytes
     np.testing.assert_array_equal(retained.votes, standalone.votes)
 
 
@@ -578,7 +578,7 @@ def test_native_schedule_rejects_bad_probe_capacity_before_admission(capacity: i
         assert lengths.tolist() == [-1, -1]
         assert np.all(votes == -1.)
         empty = session.step(rows[:0], actions[:0], flags[:0].view(np.bool_), rows, actions)
-        assert np.all(empty.votes == 0.)
+        assert not np.any(empty.votes)
 
 
 @pytest.mark.parametrize("limit", [None, 2])
@@ -625,16 +625,16 @@ def test_indexed_session_retains_native_state_and_returns_owned_results() -> Non
         first = learner.step(rows[:9], actions[:9], good[:9], queries[:6], asked[:6])
         np.testing.assert_array_equal(first.view, expected.view[:expected.lengths[0]])
         np.testing.assert_array_equal(first.votes, expected.votes[:6])
-        first.view.fill(-1)
-        first.votes.fill(-1)
+        np.asarray(first.view).fill(-1)
+        np.asarray(first.votes).fill(-1)
         # An invalid query must be rejected before the supplied rows are admitted.
         with pytest.raises(ValueError, match="invalid indexed inquiry round"):
             learner.step(rows[9:], actions[9:], good[9:], queries[6:], asked[6:] + 3)
         second = learner.step(rows[9:], actions[9:], good[9:], queries[6:], asked[6:])
         np.testing.assert_array_equal(second.view, expected.view)
         np.testing.assert_array_equal(second.votes, expected.votes[6:])
-        assert np.all(first.votes == -1)
-        assert np.all(first.view == -1)
+        assert np.all(np.asarray(first.votes) == -1)
+        assert np.all(np.asarray(first.view) == -1)
         # What was answered holds on to nothing of the learner.
         left = getrefcount(learner._handle)
         assert left == holders
@@ -664,8 +664,8 @@ def test_packed_rounds_use_immediate_feedback_and_keep_independent_results() -> 
             np.testing.assert_array_equal(view, expected.view)
             np.testing.assert_array_equal(votes, expected.votes)
             previous = bool(votes[0, 0] > votes[0, 1])
-            view.fill(-1)
-            votes.fill(-1)
+            np.asarray(view).fill(-1)
+            np.asarray(votes).fill(-1)
         empty = memoryview(actions[:0])
         assert packed.step_packed(empty, empty, memoryview(b""), empty, empty)[1].shape == (0, 2)
     with pytest.raises(RuntimeError, match="closed"):
@@ -715,7 +715,7 @@ def test_retained_probe_capacity_is_checked_before_admission(limit: int | None, 
         answer = session.step(rows, actions, good, rows[:1], actions[:1])
         assert answer.view.tolist() == ([0] if capacity else [])
         if capacity <= 1:
-            assert answer.view.flags.owndata
+            assert answer.view.nbytes == memoryview(answer.view.obj).nbytes
         for size in range(capacity, 4):
             output = np.full(size, -1, dtype=np.int64)
             held = kernel.step(session._handle, rows[:0], actions[:0], good[:0].view(np.uint8),

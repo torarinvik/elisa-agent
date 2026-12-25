@@ -10,9 +10,8 @@ from decimal import ROUND_CEILING, Context, Decimal, localcontext
 from numbers import Integral
 from typing import Any, Sequence
 
-import numpy as np
-
 from nca import native
+from nca.buffers import ABOVE, BELOW, doubles, flat
 
 Z95 = 1.959963984540054
 
@@ -23,13 +22,11 @@ def _asked(function: str, *arguments: object) -> Any:
 
 def _below(value: Any) -> float:
     """The largest binary64 number that is no greater than a number of any kind."""
-    nearest = float(value)
-    return math.nextafter(nearest, -math.inf) if nearest > value else nearest
+    return float(doubles(value, BELOW)[()])
 
 
 def _above(value: Any) -> float:
-    nearest = float(value)
-    return math.nextafter(nearest, math.inf) if nearest < value else nearest
+    return float(doubles(value, ABOVE)[()])
 
 
 def family_audit_alpha(total: float, audits: int) -> float:
@@ -137,10 +134,11 @@ def pair_gap_sum(values: Sequence[float], gap: int) -> float:
     """Estimate the sum of products for pairs separated by at least ``gap``."""
     if not isinstance(gap, Integral) or gap < 1:
         raise ValueError("gap must be a positive integer")
-    risks = np.asarray(values, dtype=np.float64)
-    if risks.ndim != 1 or not np.isfinite(risks).all() or (risks < 0).any():
+    risks = doubles(values)
+    total = math.nan if risks.ndim != 1 else float(_asked("pair_gap_sum", flat(risks), min(int(gap), len(risks) + 1)))
+    if math.isnan(total):
         raise ValueError("values must be a one-dimensional sequence of finite nonnegative numbers")
-    return 0.0 if gap >= len(risks) else _asked("pair_gap_sum", np.ascontiguousarray(risks), int(gap))
+    return total
 
 
 def binomial_cdf(k: int, n: int, r: float) -> float:
@@ -202,7 +200,7 @@ def poisson_binomial_tails(observed: int, probabilities: Sequence[float]) -> tup
     independent Bernoulli variables with the given probabilities (clipped to
     ``[0, 1]``). If each event's probability is only bounded above by its
     entry, the first is still a valid one-sided p-value for an excess."""
-    tails = _asked("count_tails", observed, np.ascontiguousarray(probabilities, dtype=np.float64))
+    tails = _asked("count_tails", observed, flat(doubles(probabilities)))
     return tails["least"], tails["most"]
 
 
@@ -212,10 +210,10 @@ def poisson_binomial_upper_bound(observed: int, probabilities: Sequence[float]) 
     Arithmetic assumes IEEE 754 binary64 operations rounded to nearest,
     gradual underflow, and a correctly rounded ``nextafter``. NaNs propagate.
     """
-    given = np.asarray(probabilities)
-    if given.ndim != 1 or given.dtype.kind not in "biuf":
+    try:
+        low, high = doubles(probabilities, BELOW), doubles(probabilities, ABOVE)
+    except (TypeError, ValueError) as error:
+        raise ValueError("probabilities must be a one-dimensional real sequence") from error
+    if low.ndim != 1:
         raise ValueError("probabilities must be a one-dimensional real sequence")
-    low = high = np.ascontiguousarray(given, dtype=np.float64)
-    if given.dtype.kind == "f" and given.dtype.itemsize > 8:
-        low, high = np.nextafter(low, -np.inf), np.nextafter(low, np.inf)
-    return _asked("count_above", observed, low, high)
+    return _asked("count_above", observed, flat(low), flat(high))

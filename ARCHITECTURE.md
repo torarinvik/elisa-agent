@@ -281,7 +281,9 @@ Both native summaries return an empty result for malformed row shapes or
 out-of-range references in the requested span. A block refresh validates
 that span before changing any cache entry.
 The Python packages `decoding` and `priors` check and convert what they are
-given and call the kernel. Independent versions in NumPy stand in
+given and call the kernel. Like all of `nca` they load neither NumPy nor PyTorch:
+`nca.buffers` reads what callers give, and results are `memoryview`s, which both
+read without a copy. Independent versions in NumPy stand in
 `tests/reference`, where the tests compare the kernel with them. Elisa programs
 decode with `native/public/decoding/decoding.elisa` and choose among priors with
 `native/public/decoding/prior_selection.elisa`, whose state can be saved. They evaluate
@@ -4351,6 +4353,7 @@ strict floating-point compilation for conservative numeric bounds.
 
 | Kernel | Core callers |
 |---|---|
+| `buffers.elisa` | `buffers`: the numbers that callers give, in lent memory, tensors, lists or rows, read as binary64, whole numbers or truth values |
 | `decoding.elisa` | `decoding`, `prefix`: format, band and cursor operations |
 | `partition.elisa` | `partition.PartitionCursor`: selected/alternative path mass |
 | `stats.elisa` | `stats`, `retention.sampled`: count tails, confidence limits and sample sizing (its bounds, `learning/bounds.elisa.inc`, are shared with `episodes.elisa`) |

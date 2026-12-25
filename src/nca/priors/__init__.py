@@ -7,8 +7,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-import numpy as np
-
+from nca.buffers import doubles, finite, flat, kept, room, wholes
 from nca.held import Held
 from nca.priors.symbols import (
     _integer_symbols as _integer_symbols,
@@ -29,43 +28,46 @@ from nca.priors.arithmetic import (
 )
 
 
+Rows = Any
+"""Log weights in rows, one for each symbol read: anything that ``nca.buffers.doubles`` takes."""
+
+
 @dataclass(frozen=True)
 class ArityPrior(Held, decided=("decode", "log_normalizer", "partition", "supports")):
     """Weighted deterministic arity automaton (§27).
 
     Missing transitions are -1. Log edge and final weights may be -inf.
     Priors over terms must incorporate the format constraint in their automaton.
-    Arrays use immutable backing storage so decoded risks retain their prior.
+    Tables may be given as any rows of numbers, and are kept as memoryviews that nobody can change.
     """
 
     alphabet: tuple[int, ...]
-    transitions: np.ndarray
-    log_weights: np.ndarray
-    log_final: np.ndarray
+    transitions: memoryview
+    log_weights: memoryview
+    log_final: memoryview
     start: int = 0
 
     def __post_init__(self) -> None:
         alphabet = tuple(self.alphabet)
-        transitions = np.array(self.transitions, copy=True)
-        weights = np.array(self.log_weights, dtype=np.float64, copy=True)
-        final = np.array(self.log_final, dtype=np.float64, copy=True)
+        try:
+            transitions, weights, final = wholes(self.transitions), doubles(self.log_weights), doubles(self.log_final)
+        except (TypeError, ValueError, OverflowError) as error:
+            raise ValueError("invalid weighted arity automaton") from error
         if (not alphabet or len(set(alphabet)) != len(alphabet)
-                or any(not isinstance(a, (int, np.integer)) or a < 0 for a in alphabet)
+                or not _integer_symbols(alphabet) or any(a < 0 for a in alphabet)
                 or final.ndim != 1 or not len(final)
-                or transitions.shape != (len(final), len(alphabet))
-                or not np.issubdtype(transitions.dtype, np.integer)
-                or weights.shape != transitions.shape
-                or not isinstance(self.start, (int, np.integer))
-                or not 0 <= self.start < len(final)
-                or np.any(transitions < -1) or np.any(transitions >= len(final))
-                or np.any(np.isnan(weights)) or np.any(np.isposinf(weights))
-                or np.any(np.isnan(final)) or np.any(np.isposinf(final))):
+                or transitions.shape != (len(final), len(alphabet)) or weights.shape != transitions.shape
+                or not _integer_symbols((self.start,)) or not 0 <= self.start < len(final)
+                or not _kernel().leads_to_states(flat(transitions), len(final))
+                or not _kernel().valid_log_weights(flat(weights)) or not _kernel().valid_log_weights(final)):
             raise ValueError("invalid weighted arity automaton")
         object.__setattr__(self, "alphabet", alphabet)
-        for name, array in (("transitions", transitions.astype(np.int64)),
-                            ("log_weights", weights), ("log_final", final)):
-            frozen = np.frombuffer(array.tobytes(order="C"), dtype=array.dtype).reshape(array.shape)
-            object.__setattr__(self, name, frozen)
+        for name, table in (("transitions", transitions), ("log_weights", weights), ("log_final", final)):
+            object.__setattr__(self, name, kept(table))
+
+    def __getstate__(self) -> dict[str, Any]:
+        return {**vars(self), "transitions": self.transitions.tolist(), "log_weights": self.log_weights.tolist(),
+                "log_final": self.log_final.tolist()}
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         if self.__dict__:
@@ -74,9 +76,9 @@ class ArityPrior(Held, decided=("decode", "log_normalizer", "partition", "suppor
             object.__setattr__(self, name, value)
         self.__post_init__()
 
-    def _tables(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]:
+    def _tables(self) -> tuple[memoryview, memoryview, memoryview, memoryview, int]:
         """The automaton as native calls take it."""
-        return (_native_alphabet(self.alphabet), self.transitions.reshape(-1), self.log_weights.reshape(-1),
+        return (_native_alphabet(self.alphabet), flat(self.transitions), flat(self.log_weights),
                 self.log_final, int(self.start))
 
     def log_weight(self, arities: Sequence[int]) -> float:
@@ -84,26 +86,25 @@ class ArityPrior(Held, decided=("decode", "log_normalizer", "partition", "suppor
         if not _integer_symbols(arities):
             raise ValueError("selected symbols must be integers")
         alphabet, selected = _native_symbol_pair(self.alphabet, arities)
-        result = float(_kernel().prior_log_weight(alphabet, self.transitions.reshape(-1), self.log_weights.reshape(-1),
+        result = float(_kernel().prior_log_weight(alphabet, flat(self.transitions), flat(self.log_weights),
                                                   self.log_final, int(self.start), selected))
         if math.isnan(result) or result == math.inf:
             raise _WeightArithmeticError("prior log weight arithmetic is not finite or loses precision")
         return result
 
-    def log_evidence(self, log_posteriors: np.ndarray, log_base: np.ndarray) -> float:
+    def log_evidence(self, log_posteriors: Rows, log_base: Rows) -> float:
         """Relative log evidence Z(q)/Z(base) for a base-prior tilt (§27.5).
 
         Rows must be normalized probabilities from the same observation model.
         Candidate priors must share the same base and posterior rows. This is
         evidence relative to the common observation marginal, not a risk bound.
         """
-        posterior = np.asarray(log_posteriors, dtype=np.float64)
-        base = np.asarray(log_base, dtype=np.float64)
+        posterior, base = doubles(log_posteriors), doubles(log_base)
         if (posterior.ndim != 2 or posterior.shape != base.shape
                 or posterior.shape[1] != len(self.alphabet)):
             raise ValueError("requires matching posterior and base rows")
         try:
-            return _kernel().prior_evidence(np.ascontiguousarray(posterior).reshape(-1), np.ascontiguousarray(base).reshape(-1),
+            return _kernel().prior_evidence(flat(posterior), flat(base),
                                             *self._tables())
         except _kernel().DecodingError as error:
             raise _native_refusal(error, "prior normalizer",
@@ -111,79 +112,77 @@ class ArityPrior(Held, decided=("decode", "log_normalizer", "partition", "suppor
                                             "with posterior support within the base's",
                                   NoMass="candidate prior has zero mass under the base") from None
 
-    def _rows(self, log_probs: np.ndarray) -> np.ndarray:
-        rows = np.asarray(log_probs, dtype=np.float64)
+    def _rows(self, log_probs: Rows) -> memoryview:
+        rows = doubles(log_probs)
         if rows.ndim != 2 or rows.shape[1] != len(self.alphabet):
             raise ValueError("requires finite or -inf log weights over the prior alphabet")
-        if not _kernel().valid_log_weights(np.ascontiguousarray(rows).reshape(-1)):
+        if not _kernel().valid_log_weights(flat(rows)):
             raise ValueError("requires finite or -inf log weights over the prior alphabet")
         return rows
 
-    def supports(self, log_probs: np.ndarray) -> bool:
+    def supports(self, log_probs: Rows) -> bool:
         """Whether some accepted sequence has positive weight under the rows,
         decided by reachability alone, without adding or multiplying weights."""
         rows = self._rows(log_probs)
-        return _kernel().prior_supports(np.ascontiguousarray(rows).reshape(-1), *self._tables())
+        return _kernel().prior_supports(flat(rows), *self._tables())
 
-    def log_normalizer(self, log_probs: np.ndarray) -> float:
+    def log_normalizer(self, log_probs: Rows) -> float:
         """Total accepted log weight."""
         rows = self._rows(log_probs)
         if not len(rows):
             return float(self.log_final[self.start])
-        result = _kernel().prior_normalizer(np.ascontiguousarray(rows).reshape(-1), *self._tables())
+        result = _kernel().prior_normalizer(flat(rows), *self._tables())
         if math.isnan(result) or result == math.inf:
             raise ValueError("prior normalizer arithmetic is not finite")
         return result
 
-    def _chosen(self, log_probs: np.ndarray,
-                selected: Sequence[int]) -> tuple[np.ndarray, tuple[int, ...], np.ndarray]:
-        """The rows and the chosen sequence, as given and as an array, once they fit each other."""
+    def _chosen(self, log_probs: Rows, selected: Sequence[int]) -> tuple[memoryview, tuple[int, ...]]:
+        """The rows and the chosen sequence, once they fit each other."""
         rows, selected = self._rows(log_probs), tuple(selected)
         if len(selected) != len(rows):
             raise ValueError("selected sequence must match the number of rows")
-        values = np.asarray(selected)
-        if not _integer_symbols(selected, values=values):
+        if not _integer_symbols(selected):
             raise ValueError("selected symbols must be integers")
-        return rows, selected, values
+        return rows, selected
 
-    def partition(self, log_probs: np.ndarray, selected: Sequence[int]) -> tuple[float, float]:
+    def partition(self, log_probs: Rows, selected: Sequence[int]) -> tuple[float, float]:
         """Log weights of the selected sequence and all other sequences."""
-        rows, selected, values = self._chosen(log_probs, selected)
-        alphabet, encoded = _native_symbol_pair(self.alphabet, selected, values=values)
+        rows, selected = self._chosen(log_probs, selected)
+        alphabet, encoded = _native_symbol_pair(self.alphabet, selected)
         try:
-            weights = _kernel().prior_partition(np.ascontiguousarray(rows).reshape(-1), alphabet, *self._tables()[1:], encoded)
+            weights = _kernel().prior_partition(flat(rows), alphabet, *self._tables()[1:], encoded)
         except _kernel().DecodingError as error:
             raise _native_refusal(error, "prior", Overflow="prior normalizer arithmetic is not finite") from None
         return weights["chosen"], weights["others"]
 
-    def sequence_risk(self, log_probs: np.ndarray, selected: Sequence[int]) -> float:
+    def sequence_risk(self, log_probs: Rows, selected: Sequence[int]) -> float:
         """Selected-sequence risk, with a checked common-weight rescaling retry."""
-        rows, selected, values = self._chosen(log_probs, selected)
-        alphabet, encoded = _native_symbol_pair(self.alphabet, selected, values=values)
+        rows, selected = self._chosen(log_probs, selected)
+        alphabet, encoded = _native_symbol_pair(self.alphabet, selected)
         try:
-            return _kernel().prior_risk(np.ascontiguousarray(rows).reshape(-1), alphabet, *self._tables()[1:], encoded)
+            return _kernel().prior_risk(flat(rows), alphabet, *self._tables()[1:], encoded)
         except _kernel().DecodingError as error:
             raise _native_refusal(error, "prior", Overflow="prior normalizer arithmetic is not finite",
                                   NoMass="sequence risk requires positive total mass") from None
 
-    def best(self, log_probs: np.ndarray) -> tuple[int, ...] | None:
+    def best(self, log_probs: Rows) -> tuple[int, ...] | None:
         """Maximum-weight sequence without computing sums or marginals (§27.2–3)."""
         rows = self._rows(log_probs)
-        selected = np.empty(len(rows), dtype=np.int64)
+        selected = room("q", len(rows))
         try:
-            found = _kernel().prior_best(np.ascontiguousarray(rows).reshape(-1), *self._tables(), selected)
+            found = _kernel().prior_best(flat(rows), *self._tables(), selected)
         except _kernel().DecodingError as error:
             raise _native_refusal(error, "prior maximum",
                                   Overflow="prior normalizer arithmetic is not finite") from None
         return _native_decoded_symbols(self.alphabet, selected.tolist()) if found else None
 
-    def decode(self, log_probs: np.ndarray) -> Decoded | None:
+    def decode(self, log_probs: Rows) -> Decoded | None:
         """Sum, maximize and marginalize reading weight times prior weight."""
         rows = self._rows(log_probs)
-        symbols, marginals = np.empty(len(rows), dtype=np.int64), np.empty(rows.shape)
+        symbols, marginals = room("q", len(rows)), room("d", *rows.shape)
         try:
-            log_z = _kernel().decode_prior(np.ascontiguousarray(rows).reshape(-1), *self._tables(), symbols,
-                                           marginals.reshape(-1))
+            log_z = _kernel().decode_prior(flat(rows), *self._tables(), symbols,
+                                           flat(marginals))
         except _kernel().DecodingError as error:
             raise _native_refusal(error, "prior decoding",
                                   Overflow="prior normalizer arithmetic is not finite") from None
@@ -197,12 +196,12 @@ def tilt_prior(prior: ArityPrior, log_factors: Sequence[float]) -> ArityPrior:
     Factors follow the prior alphabet. Finite log factors preserve support;
     they do not fit parameters or imply a calibrated observation model.
     """
-    factors = np.asarray(log_factors, dtype=np.float64)
-    if factors.shape != (len(prior.alphabet),) or not np.all(np.isfinite(factors)):
+    factors = doubles(log_factors)
+    if factors.shape != (len(prior.alphabet),) or not finite(factors):
         raise ValueError("requires one finite log factor per prior symbol")
-    weights = np.empty_like(prior.log_weights)
+    weights = room("d", *prior.log_weights.shape)
     try:
-        _kernel().tilt_weights(prior.log_weights.reshape(-1), np.ascontiguousarray(factors), weights.reshape(-1))
+        _kernel().tilt_weights(flat(prior.log_weights), factors, flat(weights))
     except _kernel().DecodingError as error:
         raise _native_refusal(error, "tilt", Overflow="tilted edge weights overflow",
                               Partition="tilted edge weights lose precision") from None
@@ -214,7 +213,6 @@ from nca.priors.factories import (
     complete_prior as complete_prior,
     height_prior as height_prior,
 )
-
 
 from nca.priors.decoding import (
     _native_format_symbols as _native_format_symbols,

@@ -32,6 +32,12 @@ module FormatBatch:
                 error _: BatchStatus.Refused
 
     public:
+        # Marks the sequences that were decoded. The first that was refused, or -1.
+        def marked(statuses: view[i64], found: mutable view[u8]) -> i64 can[Abort.Panic]:
+            requires found.len == statuses.len
+            found[:] <- [1 if status == 0 else 0 for status in statuses]
+            ((place.i64() if refused < 0 and status == 2 else refused) for place, status in statuses.enumerate() with refused: i64 = -1)
+
         # How many sequences were decoded, or -1 where the arrays do not belong together.
         def decoded(weights: view[f64], row_ends: view[i64], alphabet: view[i64], statuses: mutable view[i64], log_normalizers: mutable view[f64], arities: mutable view[i64], marginals: mutable view[f64]) -> i64 can[Memory.Allocate, Abort.Panic]:
             return -1 if alphabet.len == 0 or weights.len % alphabet.len != 0 or any arity in alphabet where arity < 0

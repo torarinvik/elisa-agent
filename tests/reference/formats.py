@@ -20,7 +20,7 @@ _NOT_LOG_WEIGHTS = nca.decoding._NOT_LOG_WEIGHTS
 
 
 def _format_inputs(log_probs: np.ndarray, alphabet: Sequence[int]) -> np.ndarray:
-    rows = _format_rows(log_probs, alphabet)
+    rows = np.asarray(_format_rows(log_probs, alphabet))
     if np.any(np.isnan(rows)) or np.any(np.isposinf(rows)):
         raise ValueError(_NOT_LOG_WEIGHTS)
     return rows

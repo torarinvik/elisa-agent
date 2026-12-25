@@ -6,15 +6,14 @@ from collections.abc import Mapping
 from functools import lru_cache
 from typing import Any
 
-import numpy as np
-
+from nca.buffers import doubles, in_rows, room, wholes
 from nca.priors import ArityPrior, _kernel
 
 
 def _unit_weights(shape: Mapping[str, Any]) -> ArityPrior:
     """The automaton of a shape that the kernel made, whose edges all weigh one."""
-    transitions = np.array(shape["transitions"], dtype=np.int64)
-    return ArityPrior((0, 1, 2), transitions, np.zeros(transitions.shape), np.array(shape["final"]), shape["start"])
+    transitions, final = wholes(shape["transitions"]), doubles(shape["final"])
+    return ArityPrior((0, 1, 2), in_rows(transitions, len(final), 3), room("d", len(final), 3), final, shape["start"])
 
 
 @lru_cache(maxsize=32)

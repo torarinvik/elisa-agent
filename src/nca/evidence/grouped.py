@@ -12,8 +12,6 @@ from array import array
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from typing import Any
 
-import numpy as np
-
 from nca.abi import Module
 from nca.effects import effect_call, invoke_scoped
 from nca.ladder import Calibrated, Rung, _ask
@@ -50,6 +48,6 @@ def fit_groups(module: Module, group: Callable[[Any], Hashable], values: Sequenc
     numbers: dict[Hashable, int] = {}
     groups = array("q", (numbers.setdefault(group(value), len(numbers)) for value in values))
     weights = all_weights(module, values)
-    kept = _ask("fit_groups", np.concatenate(weights), array("q", map(len, weights)), array("q", labels), groups,
+    kept = _ask("fit_groups", memoryview(b"".join(weights)).cast("d"), array("q", map(len, weights)), array("q", labels), groups,
                 len(numbers))
     return {key: Rung._keeping(module, _ask("group_rung", kept, number)) for key, number in numbers.items()}

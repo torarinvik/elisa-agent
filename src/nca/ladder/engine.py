@@ -13,9 +13,8 @@ import math
 from numbers import Integral
 from typing import Any
 
-import torch
-
 from nca import ladder as _ladder
+from nca.buffers import room
 from nca.ladder import (Decision, DecisionKey, MissingCalibrationError, RankedObservation, RankedReading, Rung, _kernel,
                         decision_key)
 
@@ -31,7 +30,7 @@ _REFUSALS = {
 
 @dataclass
 class Refinement:
-    readings: list[torch.Tensor | RankedReading]
+    readings: list[memoryview | RankedReading]
     cost: float
     bound: float
     abstained: bool
@@ -56,7 +55,7 @@ class _Readings:
         self.values, self.ladders, self.ranked = values, ladders, ranked
         self.levels = array("q", bytes(8 * len(values)))
         self.observations: list[Any] = [None] * len(values)
-        self.readings: list[Any] = [torch.empty(0)] * len(values)
+        self.readings: list[Any] = [room("d", 0)] * len(values)
         # Each item's readings with the rungs so far.
         self.history: list[list[Any]] = [[] for _ in values]
         # What was asked of each item's present reading. It is worked out once, also where a temperature is missing.
@@ -82,7 +81,7 @@ class _Readings:
         rung, seen, reading = self.ladders[item][self.levels[item]], self.observations[item], self.readings[item]
         try:
             if kind == "risk":
-                return rung.risk(seen, key, reading=reading if isinstance(reading, torch.Tensor) else None)
+                return rung.risk(seen, key, reading=None if isinstance(reading, RankedReading) else reading)
             if kind == "distribution":
                 return rung.distribution(seen, key)
             # A rung that has its own distribution and no logarithms of it is asked for the former.

@@ -121,7 +121,7 @@ def test_what_a_caller_raises_comes_through_and_leaves_no_account_behind(decode:
 
     def chances(position: int, decision: object) -> torch.Tensor:
         fails_at("chances")
-        return torch.tensor(masses[position])
+        return torch.from_numpy(np.asarray(masses))[position]
 
     distribution = Distribution(chances, lambda position: 0)
     expected = subject.certificate(rows, risk, distribution)

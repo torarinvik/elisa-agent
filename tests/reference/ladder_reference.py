@@ -98,7 +98,7 @@ class Rung:
         return self.module.manifest.cost
 
     def observe(self, value: Any) -> torch.Tensor:
-        return self.observe_ranked(value).logits
+        return torch.from_numpy(np.array(self.observe_ranked(value).logits))
 
     def observe_ranked(self, value: Any) -> RankedObservation:
         weights = [float(weight) for weight in invoke_scoped(self.module, value)]
@@ -135,14 +135,14 @@ class Rung:
 
     def _log_shares(self, log: torch.Tensor | RankedObservation, classes: Decision) -> torch.Tensor:
         if isinstance(log, RankedObservation):
-            log = log.logits
+            log = torch.from_numpy(np.array(log.logits))
         union, positions = _layout(decision_key(classes), log.shape[-1])
         scores = _scores(_selected(log, union), self.temperature(classes))
         normalizer = torch.logsumexp(scores, dim=-1)
         return torch.stack([torch.logsumexp(scores[..., part], dim=-1) - normalizer for part in positions], dim=-1)
 
     def distribution(self, log: torch.Tensor | RankedObservation, classes: Decision = None) -> torch.Tensor:
-        given = log.logits if isinstance(log, RankedObservation) else log
+        given = torch.from_numpy(np.array(log.logits)) if isinstance(log, RankedObservation) else log
         return self._log_shares(log, classes).exp().to(
             given.dtype if given.is_floating_point() else torch.get_default_dtype())
 
@@ -154,7 +154,7 @@ class Rung:
         weights: Any = (log.weights if isinstance(log, RankedObservation) else
                         self.reading(log) if reading is None else reading)
         if isinstance(log, RankedObservation):
-            log = log.logits
+            log = torch.from_numpy(np.array(log.logits))
         union, positions = _layout(decision_key(classes), len(log))
         top = _first_largest(weights, union)
         logs = _selected(log, union)

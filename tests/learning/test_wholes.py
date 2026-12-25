@@ -189,7 +189,7 @@ def test_coded_wholes_are_judged_as_wholes_of_named_parts() -> None:
             rows_of.study(*laid(offered), right, action)
             parts_of.study(offered, right, action)
             actions = [rng.choice("lrn") for _ in offered]
-            assert [tuple(row) for row in rows_of.against(*laid(offered), actions)] == [
+            assert [tuple(row) for row in rows_of.against(*laid(offered), actions).tolist()] == [
                 parts_of.against(whole, asked) for whole, asked in zip(offered, actions, strict=True)]
         assert coded.cases == plain.cases and coded.view == plain.view
 

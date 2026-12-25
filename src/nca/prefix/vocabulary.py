@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import cached_property
-import numpy as np
+from nca.buffers import doubles, flat, greatest, in_rows, kept, wholes
 from nca.ladder import RankedReading
 from nca.priors import _kernel
 
@@ -52,56 +52,33 @@ class RankedVocabulary:
         return self.arities[self._index[symbol]]
 
     @cached_property
-    def class_arities(self) -> np.ndarray:
+    def class_arities(self) -> memoryview:
         """Each class's arity, for native kernels."""
-        values = np.asarray(self.arities, dtype=np.int64)
-        values.setflags(write=False)
-        return values
+        return kept(wholes(self.arities))
 
     @cached_property
-    def class_groups(self) -> np.ndarray:
+    def class_groups(self) -> memoryview:
         """Each class's position in ``order``, for native kernels."""
-        values = np.asarray([self.order.index(a) for a in self.arities], dtype=np.int64)
-        values.setflags(write=False)
-        return values
+        return kept(wholes([self.order.index(a) for a in self.arities]))
 
 
-def _ranks(readings: Sequence[Sequence[float]]) -> np.ndarray | None:
+def _ranks(readings: Sequence[Sequence[float]]) -> memoryview | None:
     """The weights that order each reading's classes, if every reading keeps some apart from its probabilities."""
     if not len(readings) or not all(isinstance(row, RankedReading) for row in readings):
         return None
-    return np.asarray([row.weights for row in readings], dtype=np.float64)
+    return doubles([row.weights for row in readings])
 
 
 def most_likely(readings: Sequence[Sequence[float]], vocabulary: RankedVocabulary) -> list[str]:
     """Each reading's most probable symbol."""
-    symbols = vocabulary.symbols
-    row_argmax = _kernel().row_argmax
-    ranks = _ranks(readings)
-    if ranks is not None:
-        return [symbols[i] for i in row_argmax(ranks.reshape(-1), ranks.shape[1])]
-    # A shared NumPy dtype must not round one row merely because another row
-    # has a different dtype. Python float tuples and binary float arrays are
-    # safe to convert together; other inputs retain per-row NumPy semantics.
-    if (len(readings) and
-            (isinstance(readings, np.ndarray) or
-             all(isinstance(row, (tuple, list)) and
-                 set(map(type, row)) <= {float} for row in readings))):
-        try:
-            scores = np.asarray(readings)
-        except (TypeError, ValueError):
-            scores = None
-        if (scores is not None and scores.ndim == 2 and scores.shape[1] == len(symbols)
-                and scores.dtype.kind == "f" and scores.dtype.itemsize <= 8):
-            values = np.asarray(scores, dtype=np.float64).reshape(-1)
-            return [symbols[i] for i in row_argmax(values, scores.shape[1])]
-    return [symbols[int(np.argmax(r))] for r in readings]
+    symbols, ranks = vocabulary.symbols, _ranks(readings)
+    return [symbols[place] for place in greatest(readings if ranks is None else ranks.tolist())]
 
 
-def arity_masses(readings: Sequence[Sequence[float]], vocabulary: RankedVocabulary) -> np.ndarray:
+def arity_masses(readings: Sequence[Sequence[float]], vocabulary: RankedVocabulary) -> memoryview:
     """Group raw readings by arity without applying a calibration or normalization."""
-    scores = np.asarray(readings, dtype=np.float64)
+    scores = doubles(readings)
     if scores.shape != (len(readings), len(vocabulary.symbols)):
         raise ValueError("each reading needs one weight for each symbol")
     entries = len(vocabulary.order)
-    return np.asarray(_kernel().grouped_masses(scores.reshape(-1), vocabulary.class_groups, entries)).reshape(len(readings), entries)
+    return in_rows(doubles(_kernel().grouped_masses(flat(scores), vocabulary.class_groups, entries)), len(readings), entries)

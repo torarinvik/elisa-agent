@@ -160,7 +160,7 @@ def test_a_record_of_ones_own_askings_comes_to_pay_what_the_full_record_pays() -
     learning = Learning(Askings(bands=40), charge, tries, every=25)
     stream, fresh = trials(3000, seed=3), trials(3000, seed=1)
     got = [asked_while_unsure(learning, truth, readings) for truth, readings in stream]
-    cells = {(place, band) for (place, _, _), table in learning.askings.counts.items() for band in table.sum(1).nonzero()[0]}
+    cells = {(place, band) for (place, _, _), table in learning.askings.counts.items() for band, cases in enumerate(table.tolist()) if sum(cases)}
     assert learning.askings.noted == sum(asks for _, asks in got) and len(cells) <= 12
 
     def paid(worth: Worth) -> float:
@@ -414,7 +414,7 @@ def test_an_asking_kept_to_a_limit_is_weighed_at_its_price_and_promised_at_its_c
     assert priced.of("first", 0.6, "dear") == pytest.approx(0.8 * 0.875)
     assert priced.had("first", 0.6) == pytest.approx(0.9 * 0.875) == Worth(led, {"dear": 0.1}).had("first", 0.6)
     assert Worth(led, {"dear": 0.1}, price={"dear": 0.3}).had("first", 0.6) == 0.6
-    halved = Worth(Askings(bands=4), 0.1, read=lambda chance: 0.5 * chance)  # a reading goes with the worth it valued
+    halved = Worth(Askings(bands=4), 0.1, read=lambda chances: [0.5 * chance for chance in chances])  # a reading goes with the worth it valued
     assert halved.had("nowhere", 0.8) == pytest.approx(0.4)
     assert think([Unsure(Hidden(1, most=1), halved)], memory()).chance == pytest.approx(0.35)
 

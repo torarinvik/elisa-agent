@@ -5,9 +5,8 @@ from array import array
 from collections.abc import Hashable, Mapping, Sequence
 from typing import Any
 
-import numpy as np
-
 from nca import native
+from nca.buffers import doubles
 from nca.abi import Request
 from nca.asking.readings import Promise, Reading, Sureness, Trust
 from nca.asking.record import LIMIT, OVER, Askings, Inquiry, Worth, refusing, uses_of
@@ -217,7 +216,7 @@ class Unsure(Held, settled=("promise", "trust", "worth")):
                     self._follow(learning.sure, chances)
             worth = self.worth if learning is None else learning.worth
             open_here, shown, before = tuple(standing.open), array("d", chances), () if served is None else served[1:]
-            readings = chances if worth.read is None else np.ascontiguousarray(worth.read(np.array(chances)), dtype=np.float64)
+            readings = chances if worth.read is None else doubles(worth.read(doubles(chances)))
             namer = open_here.index(trust.namer) if trust is not None and trust.namer in standing.open else -1
             taken: dict[str, Any]
             if self._tries_by or not _WEIGHED_BY.isdisjoint(stated(worth, Worth)):

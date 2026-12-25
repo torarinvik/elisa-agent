@@ -32,10 +32,8 @@ from itertools import chain
 from operator import attrgetter
 from typing import Any
 
-import numpy as np
-from numpy.typing import NDArray
-
 from nca import native
+from nca.buffers import flat, room, rows
 
 Probe = tuple[Hashable, ...]
 _MOST = 1 << 62
@@ -267,11 +265,11 @@ class Cuts:
         self._slots = slots
         self._cutting = _kernel().cutting(slots, long)
 
-    def take(self, most: int = 4096) -> NDArray[np.int64]:
+    def take(self, most: int = 4096) -> memoryview:
         """The next cuts, at most ``most`` and none after the last: a row for each, with the slots of one whole line
         after another and then those that stand before the last slot."""
-        table = np.empty((most, self._slots), np.int64)
-        return table[:_kernel().take_cuts(self._cutting, most, table.reshape(-1))]
+        table = room("q", most, self._slots)
+        return rows(table, 0, _kernel().take_cuts(self._cutting, most, flat(table)))
 
 
 def cuts(slots: Sequence[Hashable], last: Hashable, long: int) -> Iterator[tuple[tuple[tuple[Hashable, ...], ...],

@@ -29,28 +29,40 @@ from dataclasses import dataclass
 from itertools import compress
 from typing import Any
 
-import numpy as np
-
 from nca import native
 from nca.abi import Choice
 from nca.held import Held, Reported
 
-try:
-    import torch
-except ImportError:  # The cache works without torch; tensors are then unknown values.
-    torch = None
+# How NumPy names what the letters of the buffer protocol stand for.
+_SORTS = {"?": "b", **dict.fromkeys("bhilq", "i"), **dict.fromkeys("BHILQ", "u"), **dict.fromkeys("efdg", "f"),
+          "Zf": "c", "Zd": "c", "Zg": "c"}
 
 
 def _block(value: Any) -> tuple[bytes, bytes] | None:
-    """What an array or a tensor is and its bytes, or ``None`` for any other value."""
-    if torch is not None and isinstance(value, torch.Tensor):
-        if value.is_complex() or value.layout != torch.strided:
-            return None
-        value = value.detach().cpu().numpy()
-    if not isinstance(value, np.ndarray) or value.dtype.hasobject:
+    """What the numbers in lent memory are and their bytes, or ``None`` for any other value, a single number of NumPy's among them."""
+    if isinstance(value, (bytes, bytearray)) or not hasattr(value, "__len__"):
         return None
-    array = np.ascontiguousarray(value)
-    return array.dtype.str.encode() + str(array.shape).encode(), array.tobytes()
+    try:
+        if not hasattr(getattr(value, "dtype", None), "str") and hasattr(value, "__array__"):
+            value = value.detach().cpu().__array__()  # a tensor, whose own type of numbers has another name
+        memory = memoryview(value)
+    except (TypeError, ValueError, RuntimeError, AttributeError):
+        return _shown(value)
+    if getattr(value, "dtype", None) is not None:
+        return None if value.dtype.hasobject else (f"{value.dtype.str}{memory.shape}".encode(), memory.tobytes())
+    letter = memory.format.lstrip("<=@")
+    if letter not in _SORTS:
+        return None
+    order = "|" if memory.itemsize == 1 else "<"
+    return f"{order}{_SORTS[letter]}{memory.itemsize}{memory.shape}".encode(), memory.tobytes()
+
+
+def _shown(value: Any) -> tuple[bytes, bytes] | None:
+    """The same of an array that has bytes and yet lends no memory, as one of dates."""
+    kind = getattr(value, "dtype", None)
+    if not hasattr(kind, "str") or not hasattr(value, "tobytes") or kind.hasobject:
+        return None
+    return f"{kind.str}{value.shape}".encode(), value.tobytes()
 
 
 ResultKey = tuple[str, tuple[str, ...]]
@@ -64,8 +76,10 @@ def value_digest(value: Any) -> str | None:
     """A content digest of ``value``, or ``None`` if its type has no canonical
     encoding. Equal digests mean equal values for the supported types: None,
     booleans, integers, floats (by their exact bits; NaN is unsupported),
-    strings, sequences, string-keyed mappings, choices, NumPy arrays and
-    tensors (by dtype, shape and bytes; tuples and lists encode alike)."""
+    strings, sequences, string-keyed mappings, choices, and what lends its
+    memory or shows itself as such an array, such as NumPy's arrays and the
+    tensors of PyTorch (by the type of its numbers, its shape and its bytes;
+    tuples and lists encode alike). Bytes themselves have no encoding."""
     digest = bytearray(32)
     return "sha256:" + digest.hex() if native.required("digests").digest(value, _KINDS, digest) else None
 

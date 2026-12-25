@@ -5,8 +5,9 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 import math
-import numpy as np
-from nca.priors import ArityPrior, _native_alphabet
+from typing import Any
+from nca.buffers import doubles, flat, kept
+from nca.priors import ArityPrior, Rows, _native_alphabet
 from nca.priors.arithmetic import _kernel, _native_refusal
 
 
@@ -21,7 +22,7 @@ class PriorSelection:
 
 
 def select_prior(candidates: Sequence[Callable[[int], ArityPrior | None]],
-                 readings: Iterable[np.ndarray], log_base: np.ndarray,
+                 readings: Iterable[Rows], log_base: Any,
                  alphabet: Sequence[int] = (0, 1, 2), *,
                  score_error: float = 0.0, score_clip: float | None = None,
                  alpha: float | None = None) -> PriorSelection:
@@ -53,11 +54,8 @@ def select_prior(candidates: Sequence[Callable[[int], ArityPrior | None]],
             raise ValueError("bounded scoring requires positive finite clipping, 0 < alpha < 1, and no manual error")
     candidates = tuple(candidates)
     alphabet = tuple(alphabet)
-    base = np.array(log_base, dtype=np.float64, copy=True)
-    base.setflags(write=False)
-    if (not candidates or base.shape != (len(alphabet),)
-            or np.any(np.isnan(base)) or np.any(base > 0)
-            or not np.isclose(np.exp(base).sum(), 1.0, rtol=0, atol=1e-12)):
+    base = kept(doubles(log_base))
+    if not candidates or base.shape != (len(alphabet),) or not _kernel().normalized_rows(base, base):
         raise ValueError("requires candidates and a normalized shared base vector")
     native, count = _kernel(), len(candidates)
     symbols = _native_alphabet(alphabet)
@@ -67,12 +65,12 @@ def select_prior(candidates: Sequence[Callable[[int], ArityPrior | None]],
         raise _native_refusal(error, "selection") from None
     for observation in readings:
         # The kernel keeps its own copy of each reading, which providers cannot change.
-        rows = np.ascontiguousarray(observation, dtype=np.float64)
+        rows = doubles(observation)
         if rows.ndim != 2 or rows.shape[1] != len(alphabet):
             raise ValueError("readings must be matrices over the shared alphabet")
         length = len(rows)
         try:
-            native.selection_observe(selection, rows.reshape(-1))
+            native.selection_observe(selection, flat(rows))
         except native.DecodingError:
             raise ValueError("readings must be normalized and supported by the shared base") from None
         place = _advanced(selection, 0)

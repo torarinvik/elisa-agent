@@ -131,6 +131,22 @@ def reading_power(book: SurenessBook&) -> f64 error[AskerError] can[Abort.Panic]
         power: power
         error reason: raise PythonAskers::stated(reason)
 
+# The middle of each of some bands of chances, and the band that each of some chances lies in.
+def band_middles(bands: i64) -> darray[f64] can[Memory.Allocate]:
+    requires bands > 0
+    AskingValues::middles(bands.usize())
+
+def band_number(chance: f64, bands: i64) -> i64 error[AskerError]:
+    raise AskerError.Setting if bands < 1
+    catch AskingWorth::band_of(chance, bands.usize()):
+        band: band.i64()
+        error reason: raise PythonAskers::stated(reason)
+
+def chance_bands(chances: view[f64], bands: i64, output: mutable view[i64]) -> void error[AskerError] can[Memory.Allocate, Abort.Panic]:
+    requires output.len == chances.len
+    found: darray[i64] = [try band_number(chance, bands) for chance in chances]
+    output[:] <- found
+
 def read_chances(stated: view[f64], power: f64, output: mutable view[f64]) -> void error[AskerError] can[Abort.Panic]:
     catch Sureness::read_all(stated, power, output):
         _: return
@@ -274,6 +290,8 @@ export pymodule asking:
     fn sureness_power
     fn reading_power
     fn shrunk_power = SurenessBooks::shrunk
+    fn band_middles
+    fn chance_bands
     fn read_chances
     fn open_promise = Promises::opened
     fn begin_promise = Promises::begin

@@ -153,7 +153,9 @@ def test_poisson_binomial_upper_bound_against_exact_fractions() -> None:
                 assert Fraction.from_float(bound) >= exact
                 assert bound <= 1.0
                 answers.append(bound)
-            assert answers[0] == answers[1]
+            # Of numbers wider than binary64 the kernel widens only those that binary64 does not hold, the reference all.
+            wider = getattr(probabilities, "itemsize", 8) > 8
+            assert answers[1] <= answers[0] if wider else answers[1] == answers[0]
     assert stats.poisson_binomial_upper_bound(2, [1e-200, 1e-200]) > 0.0
     sparse = [1e-200, 1e-200] + [0.0] * 8
     for implementation in (stats_reference, stats):

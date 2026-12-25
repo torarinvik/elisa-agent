@@ -26,6 +26,7 @@ from typing import Any
 
 from nca import native
 from nca.abi import Message, Module, TypeId
+from nca.buffers import doubles, flat
 from nca.effects import effect_call, invoke_scoped
 from nca.cache import ResultCache, value_digest
 from nca.compile import compile_route
@@ -302,15 +303,13 @@ def recalibrate(rung: Any, values: Sequence[Any], labels: Sequence[int], subject
     attestation about ``subject`` if that audit does not refute the refit at
     ``alpha``, and the audit. The expert is asked about all values, in their
     order, before anything is fitted."""
-    import numpy as np
-
     from nca.ladder import Rung, _ask, calibration
     from nca.ladder.rungs import all_weights
 
     if len(values) < 2 or len(labels) != len(values):
         raise ValueError("recalibration needs at least two labeled values")
-    weights = np.stack(all_weights(rung.module, values))
-    cases = weights.reshape(-1), weights.shape[1], array("q", labels)
+    weights = doubles(all_weights(rung.module, values))
+    cases = flat(weights), weights.shape[1], array("q", labels)
     refit = Rung._keeping(rung.module, _ask("recalibrated_rung", *cases))
     found = _ask("recalibration_audit", refit._kept, *cases, independent)
     result = Audit(len(values) - len(values) // 2, found["reported"], found["failures"], found["chance"])
