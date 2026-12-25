@@ -1,4 +1,5 @@
 """Learning which of the ways proposed for a case are believed (THEORY §82.9–82.15), for a Python caller that proposes them."""
+include "./credit/python_places.elisa.inc"
 include "./credit/numbering.elisa.inc"
 include "./credit/reading.elisa.inc"
 include "./credit/image.elisa.inc"
@@ -86,7 +87,7 @@ export pymodule credit:
     class ProposedCases = ProposedCases
     class CreditRows = CreditRows
     fn credit_learner
-    fn add_places = CreditLearning::add_places
+    fn number_place = PythonPlaces::number
     fn add_part = CreditLearning::add_part
     fn add_way = CreditLearning::add_way
     fn forget_names = CreditLearning::forget

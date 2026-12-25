@@ -12,6 +12,8 @@ from nca.held import Held
 from nca.priors import _kernel
 
 Answer = TypeVar("Answer")
+_WIDEST = 2**60
+"""A counter value beyond the length of any sequence, which a kernel still takes."""
 
 
 class Split(Held, settled=("alphabet",)):
@@ -34,21 +36,15 @@ class Split(Held, settled=("alphabet",)):
         m = len(self.log_probs)
         self.arities = _api._native_format_symbols(alphabet, m)
         self.arities.flags.writeable = False
-        position = np.arange(m + 1)
-        if centre is None and half is None:
-            self.low, high = np.zeros(m + 1, dtype=np.int64), m - position
-        else:
-            if (centre is None or not isinstance(half, (int, np.integer)) or half < 0
+        middle, reach = np.empty(0, dtype=np.int64), 0
+        if centre is not None or half is not None:
+            if (centre is None or not isinstance(half, (int, np.integer)) or not 0 <= half <= _WIDEST // 2
                     or len(centre) != m + 1
                     or any(not isinstance(c, (int, np.integer)) for c in centre)):
-                raise ValueError("band requires an integer centre per row and nonnegative half-width")
-            half = int(half)
-            self.low = np.array([max(0, min(m - k + 1, int(c) - half))
-                                 for k, c in enumerate(centre)], dtype=np.int64)
-            high = np.array([max(-1, min(m - k, int(c) + half))
-                             for k, c in enumerate(centre)], dtype=np.int64)
-        growth = max(0, min(int(max(self.alphabet)), m + 1) - 1)
-        self.high = np.minimum(high, 1 + position * growth)
+                raise ValueError("band requires an integer centre per row and nonnegative half-width up to 2**59")
+            middle, reach = np.array([max(-_WIDEST, min(_WIDEST, int(c))) for c in centre], dtype=np.int64), int(half)
+        limits = _kernel().band_limits(self.log_probs.reshape(-1), self.arities, middle, reach)
+        self.low, self.high = (np.array(limits[end], dtype=np.int64) for end in ("low", "high"))
         self._open()
 
     def _open(self) -> None:

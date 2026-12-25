@@ -25,6 +25,11 @@ struct ChargeTable:
     fixed: mutable darray[f64]
     per_element: mutable darray[f64]
 
+# How often something is asked: so many times, and so many for each element of a sequence.
+struct AskedTimes:
+    fixed: f64
+    per_element: f64
+
 # Two numbers that something is known by.
 struct NumberPair:
     first: i64
@@ -113,6 +118,11 @@ module StepRisks:
                 _: times
                 error _: raise EvidenceError.Setting
 
+        # The same for every length, or null for a column whose times do not grow evenly with it, as in a map within a map.
+        def times_by_length(table: ChargeTable&) -> darray[AskedTimes?] error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+            none, one, two = (try times(table, 0), try times(table, 1), try times(table, 2))
+            [grown_evenly(fixed, one[column], two[column]) for column, fixed in none.enumerate()]
+
         # A bound on what the last step is charged that is wrong with a chance of `level` at most, or null where nothing is known
         # of a column that is asked. The columns share the level by how often they are asked, before any outcome is looked at. One
         # that is exact or never asked needs none of it.
@@ -148,6 +158,11 @@ module StepRisks:
 
         def last(table: ChargeTable&) -> i64:
             table.sources.count.i64() - 1
+
+        # What is asked so many times for sequences of no element, of one and of two.
+        def grown_evenly(none: f64, one: f64, two: f64) -> AskedTimes?:
+            return null if two - one != one - none
+            AskedTimes{fixed: none, per_element: one - none}
 
         def known(charge: f64) -> f64?:
             null if charge < 0.0 else charge

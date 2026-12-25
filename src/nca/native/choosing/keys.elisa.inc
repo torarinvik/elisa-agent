@@ -58,13 +58,21 @@ module KeyBooks:
             for value in values |book|:
                 book.values.push(value)
 
+        # A chance for each of so many experts by the order they come in: a half, a sixth, a twelfth and so on.
+        def by_order(count: usize) -> darray[f64] can[Memory.Allocate]:
+            [1.0 / ((place + 1) * (place + 2)).f64() for place in 0..<count]
+
+        # The chance of each of so many experts of which none has a key.
+        def alike(count: usize) -> darray[f64] can[Memory.Allocate]:
+            [1.0 / count.f64() for _ in 0..<count]
+
         # A chance for each of these experts, at most one together. -1 stands for an expert without a key, which has the
         # chance of one whose key points the other way.
         def chances(book: KeyBook&, experts: view[i64], description: view[f64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
             requires fits(book, description)
             weights: darray[f64] =
                 places: darray[i64] = places_of(book, experts)
-                return [1.0 / experts.len.f64() for _ in experts] if not (any owner in book.owners where places[owner] >= 0)
+                return alike(experts.len) if not (any owner in book.owners where places[owner] >= 0)
                 weighed(book, experts, places[:], description)
             whole: f64 = (sum + weight for weight in weights with sum: f64 = 0.0)
             [weight / whole for weight in weights] if whole > 0.0 else weights

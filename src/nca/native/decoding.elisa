@@ -38,6 +38,7 @@ export pymodule decoding:
     fn counter_shape = Whole::counter
     fn complete_shape = Whole::complete
     fn bounded_shape = Whole::bounded
+    fn band_limits = Whole::band_limits
     fn open_cursor = Whole::cursor
     fn cursor_scores = Whole::cursor_scores
     fn cursor_replace = Whole::cursor_replace

@@ -199,6 +199,11 @@ module PythonRoutes:
                     try PythonRefusals::refuse(try held(caller, RouteHeld.Cyclic))
 
     public:
+        # Gives the experts of a list the first columns.
+        def with_columns(caller: py::Object, first: py::Object, columns: RouteColumns, kept: py::Object) -> void error[NumberingError] can[Abort.Panic, Unsafe.PointerCast]:
+            for at in 0..<PyList_Size(first).i64():
+                _ = try number_of((try PythonCalls::listed(first, at)), caller, &columns, kept)
+
         # Reads the routes in a list. A route that is met twice is one part. `kept` is a list that holds all that was met, for as
         # long as the parts are used.
         def read(caller: py::Object, routes: py::Object, columns: RouteColumns, kept: py::Object) -> RouteReading error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:

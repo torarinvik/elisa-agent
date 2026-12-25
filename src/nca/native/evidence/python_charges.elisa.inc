@@ -21,6 +21,14 @@ struct RouteTables:
     per_element: darray[f64]
     roots: darray[i64]
 
+# What the route of a package costs, and how often it asks each slot of the package: so many times and so many for each
+# element. `counted` is false where a slot is asked otherwise.
+struct PackageCharge:
+    cost: f64
+    counted: bool
+    fixed: darray[f64]
+    per_element: darray[f64]
+
 module PythonCharges:
     private:
         def held(caller: py::Object, place: ChargeHeld) -> py::Object error[NumberingError]:
@@ -220,7 +228,54 @@ module PythonCharges:
             raise NumberingError.Raised if PythonFlow::has_raised()
             get found else StepRisks::Unknown
 
+        # What the route of a package is charged by the costs that its experts declare. `slots` are the experts that stand for the
+        # slots of the package. An expert that does not say how often it asks its own slots is taken to ask each once.
+        def package(caller: py::Object, route: py::Object, length: i64, slots: py::Object) -> PackageCharge error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            kept: py::Object = try new_list()
+            defer block:
+                Py_DecRef(kept)
+            experts: py::Object = try new_list()
+            defer block:
+                Py_DecRef(experts)
+            table: ChargeTable =
+                parts: darray[PlanPart] = [asked_once(part) for part in (try read_package(caller, route, experts, slots, kept)).nodes]
+                PlanFlow::plain_charges(parts[:], PyList_Size(experts).i64())
+            costs: darray[f64] = [try cost_of(try PythonCalls::listed(experts, number)) for number in 0..<PyList_Size(experts).i64()]
+            catch package_charge(&table, costs[:], length, PyList_Size(slots).usize()):
+                charge: charge
+                error _:
+                    _ = try refused(caller)
+                    raise NumberingError.Raised
+
     private:
+        # The costs of the columns, of which the first stand for the slots.
+        def package_charge(table: ChargeTable&, costs: view[f64], length: i64, slots: usize) -> PackageCharge error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+            cost: f64 = get (try StepRisks::total(table, costs, length)) else raise EvidenceError.Setting
+            asked: darray[AskedTimes] =
+                times: darray[AskedTimes?] = try StepRisks::times_by_length(table)
+                for column in 0..<slots |asked: mutable darray[AskedTimes] = []| -> asked:
+                    asked.push(get times[column] else return PackageCharge{cost: cost, counted: false, fixed: [], per_element: []})
+            PackageCharge{cost: cost, counted: true, fixed: [each.fixed for each in asked], per_element: [each.per_element for each in asked]}
+
+        def asked_once(part: PlanPart) -> PlanPart can[Memory.Allocate]:
+            return part if part.counted
+            PlanPart{form: part.form, expert: part.expert, inputs: part.inputs, slots: [SlotFilling{node: filling.node, fixed: 1.0, per_element: 0.0} for filling in part.slots], route: part.route, counted: true}
+
+        def cost_of(expert: py::Object) -> f64 error[NumberingError]:
+            manifest: py::Object = try PythonCalls::part(expert, "manifest")
+            defer block:
+                Py_DecRef(manifest)
+            get (try told(try PythonCalls::part(manifest, "cost"))) else raise NumberingError.Malformed
+
+        def read_package(caller: py::Object, route: py::Object, experts: py::Object, slots: py::Object, kept: py::Object) -> RouteReading error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            routes: py::Object = try alone(route)
+            try PythonCalls::append_new(kept, routes)
+            keys: py::Object = get PyDict_New() else raise NumberingError.Raised
+            try PythonCalls::append_new(kept, keys)
+            columns: RouteColumns = RouteColumns{experts: experts, keys: keys, by_expert: true}
+            try PythonRoutes::with_columns(caller, slots, columns, kept)
+            try PythonRoutes::read(caller, routes, columns, kept)
+
         def read_alone(caller: py::Object, route: py::Object, experts: py::Object, by_expert: bool, kept: py::Object) -> RouteReading error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             routes: py::Object = try alone(route)
             try PythonCalls::append_new(kept, routes)

@@ -18,7 +18,7 @@ from __future__ import annotations
 from array import array
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from itertools import accumulate, product
+from itertools import product
 from math import exp, fsum, isclose, isfinite, log
 from types import MappingProxyType
 from typing import Any
@@ -78,29 +78,27 @@ class Causal(Held, decided=("made",)):
         """Every variable's value for a choice of noises, with the variables in ``settings`` made so."""
         if settings and not self.mechanisms.keys() >= settings.keys():
             raise ValueError("unknown intervention variable")
-        values: dict[Variable, Value] = {}
-        for variable, mechanism in self.mechanisms.items():
-            if settings and variable in settings:
-                values[variable] = settings[variable]
-            else:
-                values[variable] = mechanism.make(tuple(values[parent] for parent in mechanism.parents),
-                                                  noises[variable])
-        return values
+        settings = settings or {}
+        names = {name: number for number, name in enumerate(self.mechanisms)}
+        mechanisms = tuple((mechanism.make, tuple(map(names.__getitem__, mechanism.parents)),
+                            (None if name in settings else noises[name],), (1.0,))
+                           for name, mechanism in self.mechanisms.items())
+        values: list[Value] = []
+        native.required("causal").made_world(mechanisms, _numbered(names, settings), (ValueError, "invalid causal model"), values)
+        return dict(zip(names, values, strict=True))
 
     def cases(self) -> Iterator[tuple[float, dict[Variable, Hashable]]]:
         """Every choice of noises, with its chance."""
         return ((exp(log_mass), noises) for log_mass, noises in self._log_cases())
 
     def _log_cases(self) -> Iterator[tuple[float, dict[Variable, Hashable]]]:
-        names = list(self.mechanisms)
-        noises = [[noise for noise, chance in self.mechanisms[name].noise.items() if chance > 0] for name in names]
-        chances = array("d", (chance for name in names for chance in self.mechanisms[name].noise.values() if chance > 0))
-        ends, kernel, first = array("q", accumulate(map(len, noises))), native.required("judging"), 0
-        while (rows := kernel.weighed_cases(ends, chances, first, _CASES))["masses"]:
-            chosen = iter(rows["choices"])
-            for mass in rows["masses"]:
-                yield mass, {name: options[next(chosen)] for name, options in zip(names, noises, strict=True)}
-            first += len(rows["masses"])
+        names = {name: number for number, name in enumerate(self.mechanisms)}
+        mechanisms, kernel, first = _packed(self.mechanisms, names), native.required("causal"), 0
+        while (worlds := kernel.weighed_worlds(mechanisms, first, _CASES))["masses"]:
+            chosen = iter(worlds["noises"])
+            for mass in worlds["masses"]:
+                yield mass, {name: noises[next(chosen)] for name, (_, _, noises, _) in zip(names, mechanisms, strict=True)}
+            first += len(worlds["masses"])
 
     def chances(self, variable: Variable, *, given: Row | None = None, settings: Row | None = None
                 ) -> dict[Value, float]:
@@ -128,7 +126,7 @@ def _numbered(names: Mapping[Variable, int], row: Row) -> tuple[tuple[int, Value
     return tuple((names[variable], value) for variable, value in row.items())
 
 
-def _packed(mechanisms: Mapping[Variable, Mechanism], names: Mapping[Variable, int]) -> tuple[tuple[object, ...], ...]:
+def _packed(mechanisms: Mapping[Variable, Mechanism], names: Mapping[Variable, int]) -> tuple[tuple[Any, ...], ...]:
     """Each mechanism's function, the numbers of its parents, its noises that have a chance and those chances."""
     return tuple((mechanism.make, tuple(names[parent] for parent in mechanism.parents),
                   *zip(*((noise, chance) for noise, chance in mechanism.noise.items() if chance > 0.)))

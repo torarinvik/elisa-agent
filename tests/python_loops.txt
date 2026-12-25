@@ -7,17 +7,17 @@
 2 19 src/nca/asking/unsure.py
 3 15 src/nca/cache.py
 1 8 src/nca/catalog.py
-9 56 src/nca/choosing/__init__.py
+8 54 src/nca/choosing/__init__.py
 1 13 src/nca/choosing/native.py
 3 19 src/nca/compile.py
 2 15 src/nca/cost.py
 4 19 src/nca/decoding/__init__.py
-5 28 src/nca/decoding/cursors.py
+5 25 src/nca/decoding/cursors.py
 14 144 src/nca/episodes.py
 13 44 src/nca/evidence/__init__.py
 17 75 src/nca/evidence/alternatives.py
 8 40 src/nca/evidence/attestations.py
-56 203 src/nca/evidence/causes.py
+53 201 src/nca/evidence/causes.py
 6 28 src/nca/evidence/experiments.py
 3 16 src/nca/evidence/explanations.py
 3 15 src/nca/evidence/grouped.py
@@ -42,7 +42,7 @@
 12 21 src/nca/learning/correspondence.py
 24 142 src/nca/learning/discovery.py
 2 23 src/nca/learning/evaluation.py
-33 83 src/nca/learning/exchange.py
+31 69 src/nca/learning/exchange.py
 8 41 src/nca/learning/features.py
 8 39 src/nca/learning/gaze.py
 2 9 src/nca/learning/indexed_inquiry.py
@@ -68,7 +68,7 @@
 14 44 src/nca/learning/takeover.py
 3 22 src/nca/learning/version_space.py
 9 41 src/nca/learning/witness.py
-12 48 src/nca/loader.py
+10 30 src/nca/loader.py
 10 59 src/nca/memory/blocks.py
 6 32 src/nca/memory/channels.py
 1 11 src/nca/memory/indexed.py
@@ -84,7 +84,7 @@
 4 16 src/nca/objects/loaders.py
 4 23 src/nca/objects/store.py
 6 17 src/nca/optimize.py
-16 98 src/nca/packages.py
+12 87 src/nca/packages.py
 2 8 src/nca/planner/__init__.py
 2 19 src/nca/planner/agency.py
 3 23 src/nca/planner/branching.py
@@ -126,7 +126,7 @@
 6 56 src/nca/runtime/columns.py
 22 150 src/nca/runtime/executing.py
 2 21 src/nca/runtime/process.py
-9 121 src/nca/runtime/slots.py
+6 60 src/nca/runtime/slots.py
 28 135 src/nca/selective.py
 1 5 src/nca/shares.py
 3 10 src/nca/testing.py

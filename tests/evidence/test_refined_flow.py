@@ -12,7 +12,7 @@ import pytest
 from nca.abi import Calls, Contract, Manifest, Message, Module, TypeId, seq_type
 from nca.evidence import route_risk
 from nca.objects import Constructor
-from nca.packages import Export, Requirement, Upcast, _affine, charge
+from nca.packages import Export, Requirement, Upcast, package_charge
 from nca.planner import Apply, Given, Map, Plan
 from nca.runtime import execute
 from nca.workspace import Workspace
@@ -86,9 +86,8 @@ class Package(Export):
         self.world, self.budget, self.kernel = world, 100_000, None  # type: ignore[assignment]
         self.requirements = [Requirement(name, "1.0.0", place, SLOT) for place in range(slots)]
         self.route = route(self.requirements)
-        counts = [_affine(lambda at, r=r: charge(self.route, at, lambda m: float(m is r))) for r in self.requirements]
         self.manifest = Manifest(name, "1.0.0", Contract(inputs, output, (SLOT,) * slots), effects=frozenset(),
-                                 calls=tuple(c for c in counts if c is not None) if all(counts) else ())
+                                 calls=package_charge(self.route, 1, self.requirements)[1])
 
     def invoke(self, *values: Any) -> Any:
         """A package that is vouched for fails its factor times as often as on values such as it was measured on."""

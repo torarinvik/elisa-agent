@@ -54,6 +54,14 @@ module KeptCursors:
             most: i64 = SequenceRows::length(rows) + 1
             (reach if arity <= reach else (arity if arity <= most else most) for arity in rows.alphabet with reach: i64 = 0)
 
+        def checked(rows: ReadRows) -> void error[DecodingError] can[Abort.Panic]:
+            raise DecodingError.Shape if rows.alphabet.len == 0 or rows.weights.len == 0 or rows.weights.len % rows.alphabet.len != 0
+            raise DecodingError.Malformed if any arity in rows.alphabet where arity < 0
+            raise DecodingError.Malformed if not LogWeights::valid(rows.weights)
+
+    public:
+        # The states that the band within HALF of CENTRE admits before each position and after the last, or without a centre those
+        # from which a sequence can end and which it can have reached.
         def limits_of(rows: ReadRows, centre: view[i64], half: i64) -> BandLimits error[DecodingError] can[Memory.Allocate, Abort.Panic]:
             if centre.len == 0:
                 middle: darray[i64] = [0 for _ in 0..<(SequenceRows::length(rows) + 1)]
@@ -62,12 +70,6 @@ module KeptCursors:
             raise DecodingError.Malformed if half < 0 or half > BandShapes::Widest or any value in centre where value < -BandShapes::Widest or value > BandShapes::Widest
             BandShapes::limits(centre, half, reach_of(rows))
 
-        def checked(rows: ReadRows) -> void error[DecodingError] can[Abort.Panic]:
-            raise DecodingError.Shape if rows.alphabet.len == 0 or rows.weights.len == 0 or rows.weights.len % rows.alphabet.len != 0
-            raise DecodingError.Malformed if any arity in rows.alphabet where arity < 0
-            raise DecodingError.Malformed if not LogWeights::valid(rows.weights)
-
-    public:
         # A cursor over every state, whose owner keeps it.
         def whole(rows: ReadRows) -> CursorState error[DecodingError] can[Memory.Allocate, Abort.Panic]:
             try checked(rows)

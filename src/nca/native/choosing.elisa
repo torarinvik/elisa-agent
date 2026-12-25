@@ -294,6 +294,8 @@ export pymodule choosing:
     fn add_key
     fn key_count
     fn chances
+    fn chances_by_order = KeyBooks::by_order
+    fn chances_alike = KeyBooks::alike
     fn open_allowance
     fn allowance_state
     fn offer_worth

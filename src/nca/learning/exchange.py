@@ -354,19 +354,7 @@ class Proposed(Held, Generic[X],
 
     def _place(self, place: Hashable) -> int:
         """The kernel's number for a place, which it and the places it lies in get when first met."""
-        if place not in self._places:
-            fresh = {place: len(self._places)}
-            rows, ends, queue = array("q"), array("q"), [place]
-            for one in queue:
-                for wide in self.wider(one):
-                    if wide not in self._places and wide not in fresh:
-                        fresh[wide] = len(self._places) + len(fresh)
-                        queue.append(wide)
-                    rows.append(fresh[wide] if wide in fresh else self._places[wide])
-                ends.append(len(rows))
-            self._native.add_places(self._learner, rows, ends)
-            self._places |= fresh
-        return self._places[place]
+        return self._native.number_place(self._learner, self._places, self.wider, place)
 
     def _way(self, way: Hashable) -> int:
         """The kernel's number for a way, which is asked for its first guess or its parts when first met."""

@@ -1,0 +1,95 @@
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/planning/composed_plans.elisa"
+
+"""
+Plans that a program spells out and in which others fill the slots of an expert (THEORY §20.2). `both` has its slot told of two
+bytes, and the slot is filled with `less`, which takes the second from the first, or with more steps. The program exits with the
+number of the first check that fails.
+"""
+
+handler static Arithmetic(less: ExpertNumber) for OwnExperts:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]], authority: Authority) -> OwnAnswer:
+        OwnAnswer.Value([inputs[0][0] - inputs[1][0]], 1.0) if expert.number == less.number else OwnAnswer.Value([2 * inputs[0][0]], 1.0)
+
+struct Experts:
+    # From two bytes to a byte that is `done`, and from any type to itself.
+    less: ExpertNumber
+    twice: ExpertNumber
+    both: ExpertNumber
+
+def required(place: i64) -> Kernels::StepKind:
+    Kernels::StepKind.Required(place)
+
+def step[@storage](kind: Kernels::StepKind, inputs: view[i64] @storage, output: sview, slots: darray[i64] = []) -> Kernels::PlanStep @storage:
+    Kernels::PlanStep{kind: kind, inputs: inputs, output: output, slots: slots}
+
+def own(kernel: mutable Kernel&, identity: sview, inputs: darray[sview], output: sview) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    try (Kernels::install_own(kernel, Kernels::OwnExpert{identity: identity, version: "1", inputs: inputs, output: output, effects: []}) can Global{Read,Write})
+
+# The plan that has its slot called with both values, as an expert.
+def both(kernel: mutable Kernel&) -> ExpertNumber error[KernelError, StepError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    slot: Kernels::Slot = Kernels::Slot{inputs: ["byte", "byte"], output: "done"}
+    inner: Kernels::ScopeNumber = Kernels::scope(kernel)
+    called: ExpertNumber = try (Kernels::install_required(kernel, Kernels::Required{identity: "example.required", version: "1", place: 0, slot: slot}, inner) can Global{Read,Write})
+    plan: Kernels::PlanNumber = |kernel|
+        places: i64[2] = [0, 1]
+        given: sview[2] = ["byte", "byte"]
+        steps: Kernels::PlanStep[3] = [step(required(0), places[0:0], "byte"), step(required(1), places[0:0], "byte"), step(Kernels::StepKind.Expert(called), places[:], "done")]
+        try (ComposedPlans::plan(kernel, given[:], steps[:], inner) can Global{Read,Write})
+    try (Kernels::install_plan(kernel, plan, Kernels::PlanExpert{identity: "example.both", version: "1", inputs: ["byte", "byte"], output: "done", allowed: Allowance{}, slots: [slot]}, inner) can Global{Read,Write})
+
+# The answer of a plan to 5 and 9, or below nought where it has none.
+def answer(kernel: Kernel&, experts: Experts, plan: Kernels::PlanNumber) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    bytes: u8[2] = [5, 9]
+    given: Kernels::Value[2] = [Kernels::Value{type_name: "byte", bytes: bytes[0:1]}, Kernels::Value{type_name: "byte", bytes: bytes[1:2]}]
+    can OwnExperts with Arithmetic(experts.less):
+        catch (Kernels::run_with(kernel, plan, given[:], Allowance{}) can Global{Read,Write}):
+            answer: return answer.bytes[0].i64()
+            error _: return -1
+
+# What the plan of the two values and these further steps answers, or 1000 and the step that it is refused for.
+def outcome(kernel: mutable Kernel&, experts: Experts, further: view[Kernels::PlanStep]) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    given: sview[2] = ["byte", "byte"]
+    nothing: i64[1] = [0]
+    steps: darray[Kernels::PlanStep] = [step(required(0), nothing[0:0], "byte"), step(required(1), nothing[0:0], "byte"), ...further]
+    catch (ComposedPlans::plan(kernel, given[:], steps[:]) can Global{Read,Write}):
+        plan: answer(kernel, experts, plan) can Global{Read,Write}
+        error reason: match reason:
+            StepError.Unfit(place): 1000 + place.i64()
+            _: -2
+
+def checked(kernel: mutable Kernel&, experts: Experts) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    less, twice, both = (Kernels::StepKind.Expert(experts.less), Kernels::StepKind.Expert(experts.twice), Kernels::StepKind.Expert(experts.both))
+    at: i64[12] = [0, 1, 1, 0, 3, 2, 4, 3, 2, 0, 2, 2]
+    none: view[i64] = at[0:0]
+    # The part reads what the slot is called with, in either order. It may stand on steps that the plan reads too.
+    return 1 if (outcome(kernel, experts, [step(less, at[2:4], "done"), step(both, at[0:2], "done", [2])][:]) can Global{Read,Write}) != 4
+    return 2 if (outcome(kernel, experts, [step(less, at[2:4], "done"), step(both, at[2:4], "done", [2])][:]) can Global{Read,Write}) != 252
+    # Its own steps: the second value, twice that, and the first.
+    return 3 if (outcome(kernel, experts, [step(required(1), none, "byte"), step(required(0), none, "byte"), step(twice, at[5:6], "byte"), step(less, at[6:8], "done"), step(both, at[0:2], "done", [5])][:]) can Global{Read,Write}) != 13
+    # Without a filling, with one too many, with one of another type, and with one that stands behind.
+    return 4 if (outcome(kernel, experts, [step(both, at[0:2], "done")][:]) can Global{Read,Write}) != 1002
+    return 5 if (outcome(kernel, experts, [step(less, at[0:2], "done"), step(both, at[0:2], "done", [2, 2])][:]) can Global{Read,Write}) != 1003
+    return 6 if (outcome(kernel, experts, [step(both, at[0:2], "done", [0])][:]) can Global{Read,Write}) != 1002
+    return 7 if (outcome(kernel, experts, [step(both, at[0:2], "done", [2])][:]) can Global{Read,Write}) != 1002
+    # The first value of a type, twice.
+    return 10 if (outcome(kernel, experts, [step(Kernels::StepKind.Input, none, "byte"), step(less, at[4:6], "done"), step(both, at[0:2], "done", [3])][:]) can Global{Read,Write}) != 1003
+    return 11 if (outcome(kernel, experts, [step(Kernels::StepKind.Input, none, "byte"), step(less, at[10:12], "done"), step(both, at[0:2], "done", [3])][:]) can Global{Read,Write}) != 0
+    # A slot of an expert that has none, and a value that the slot is not called with.
+    return 8 if (outcome(kernel, experts, [step(less, at[0:2], "done", [0])][:]) can Global{Read,Write}) != 1002
+    return 9 if (outcome(kernel, experts, [step(required(2), none, "byte"), step(less, at[8:10], "done"), step(both, at[0:2], "done", [3])][:]) can Global{Read,Write}) != 1002
+    0
+
+def started(kernel: mutable Kernel&) -> i32 error[KernelError, StepError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    experts: Experts = |kernel|
+        less: ExpertNumber = try (own(kernel, "example.less", ["byte", "byte"], "done") can Global{Read,Write})
+        twice: ExpertNumber = try (own(kernel, "example.twice", ["?a"], "?a") can Global{Read,Write})
+        Experts{less: less, twice: twice, both: try (both(kernel) can Global{Read,Write})}
+    checked(kernel, experts) can Global{Read,Write}
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    catch (started(&kernel) can Global{Read,Write}):
+        status: status
+        error _: 100

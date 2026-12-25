@@ -39,6 +39,8 @@ export pymodule causal:
     class Mechanisms = KeptMechanisms
     fn install_mechanisms
     fn answer_worlds
+    fn weighed_worlds = PythonWorlds::worlds
+    fn made_world = PythonWorlds::made
     fn answered_mechanisms
     fn answer_mechanisms_into
     fn enumerate_structures

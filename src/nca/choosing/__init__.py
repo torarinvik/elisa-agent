@@ -59,7 +59,7 @@ class Plain:
     """The order the experts came in: a half, a sixth, a twelfth and so on."""
 
     def chances(self, memory: WorkingMemory, names: Sequence[str]) -> Sequence[float]:
-        return [1.0 / ((place + 1) * (place + 2)) for place in range(len(names))]
+        return kernel().chances_by_order(len(names))
 
 
 class Keys(Held, settled=("sharpness",)):
@@ -97,7 +97,7 @@ class Keys(Held, settled=("sharpness",)):
     def chances(self, memory: WorkingMemory, names: Sequence[str]) -> Sequence[float]:
         numbers = array("q", [self._experts.get(name, -1) for name in names])
         if max(numbers, default=-1) < 0:
-            return [1.0 / len(names)] * len(names) if names else []
+            return self._kernel.chances_alike(len(names))
         try:
             return self._kernel.chances(self._keys, numbers, _vector(self.describe(memory)))
         except self._kernel.ChoosingError:

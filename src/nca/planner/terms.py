@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import cached_property
-from typing import Union
+from typing import Any, Union
 
 from nca import native
 from nca.abi import Binding, Contract, Module, TypeId, seq_type
@@ -64,9 +64,9 @@ def _read_parts(node: Plan) -> tuple[Plan, ...]:
     return (node.source,) if isinstance(node, Map) else ()
 
 
-def _walked(plan: Plan, parts: Callable[[Plan], tuple[Plan, ...]]) -> list[Plan]:
-    """A plan and what it is made of, each once and after its own parts."""
-    order: list[Plan] = []
+def walked(plan: Any, parts: Callable[[Any], tuple[Any, ...]]) -> list[Any]:
+    """A plan and what it is made of, told apart as objects, each once and after its own parts. A cycle is refused."""
+    order: list[Any] = []
     caller = parts, lambda node, _: order.append(node), (ValueError, "cyclic explicit plan")
     native.required("graphs").keep_graph(caller, (plan,), [], {}, {}, [])
     return order
@@ -74,14 +74,14 @@ def _walked(plan: Plan, parts: Callable[[Plan], tuple[Plan, ...]]) -> list[Plan]
 
 def plan_postorder(plan: Plan) -> list[Plan]:
     """The nodes of a plan, told apart as objects, each once and after its parts. A cycle is refused."""
-    return _walked(plan, _parts)
+    return walked(plan, _parts)
 
 
 def uses(node: Plan, available: Sequence[TypeId]) -> frozenset[int]:
     """The positions of the available inputs ``node`` reads (THEORY §20.8). A
     ``map`` body reads only its element, so a ``map`` uses what its source uses."""
     return frozenset(available.index(part.type_id) if part.position is None else part.position
-                     for part in _walked(node, _read_parts) if isinstance(part, Given))
+                     for part in walked(node, _read_parts) if isinstance(part, Given))
 
 
 def output_type(node: Plan) -> TypeId:

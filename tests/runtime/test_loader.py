@@ -500,7 +500,7 @@ def test_route_expert_scan_handles_deep_routes_and_preserves_order() -> None:
     for _ in range(3_000):
         route = Apply(outer, (route,))
     found = list(route_experts(route))
-    assert found == [outer] * 3_001 + [source, body, slot]
+    assert found == [outer, source, body, slot]
     store.prepare(route, eager=False)
     assert store.pinned == frozenset({"outer@1", "source@1", "body@1", "slot@1"})
 

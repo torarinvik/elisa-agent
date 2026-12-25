@@ -104,7 +104,7 @@ module StepChoosers:
 
         # A chance for each expert from its keys, or by the order they come in: a half, a sixth, a twelfth and so on.
         def chances(chooser: StepChooser&, experts: view[i64], description: view[f64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
-            return [1.0 / ((place + 1) * (place + 2)).f64() for place in 0..<experts.len] if description.len == 0
+            return KeyBooks::by_order(experts.len) if description.len == 0
             keyed: darray[i64] = [expert if (any owner in chooser.keys.owners where owner == expert) else -1 for expert in experts]
             KeyBooks::chances(&chooser.keys, keyed[:], description)
 
