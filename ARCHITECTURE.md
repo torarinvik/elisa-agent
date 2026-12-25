@@ -641,9 +641,10 @@ by their digests. `tests/native/evidence/plan_routes.elisa` compares both handle
 **A compact expert for a corrected piece.** `PieceConsolidation` in
 [`public/routes/route_consolidation.elisa`](src/nca/native/public/routes/route_consolidation.elisa) runs training cases through the
 routes that ask a piece and gives what the piece was asked and answered (§43.10); the program makes another expert from that, and
-`replaced` or `sampled` has it take the piece's place through `PlanRoutes`. A run notes what one expert is given and answers
-([`runtime/run_watches.elisa.inc`](src/nca/native/runtime/run_watches.elisa.inc)), also where the expert is a plan itself. A piece that
-a library asks in one of its slots is refused. With a gate, `recorded_beside` refuses cases that it may still draw. Python's
+`replaced` or `sampled` has it take the piece's place through `PlanRoutes`. What one expert is given and answers comes from the
+trail of a run ([`runtime/watched_runs.elisa.inc`](src/nca/native/runtime/watched_runs.elisa.inc)). An expert that is a plan is asked
+by nobody, so the run is told to show its answers there; in other runs one test per such answer is left of this. A piece that a
+library asks in one of its slots is refused. With a gate, `recorded_beside` refuses cases that it may still draw. Python's
 `retention.consolidation` asks the same table which routes ask a piece, which cases are drawn and whether the piece is retired; it
 runs the plans itself, since these are made of Python objects. `tests/native/evidence/route_consolidation.elisa` is a program that does all of it.
 

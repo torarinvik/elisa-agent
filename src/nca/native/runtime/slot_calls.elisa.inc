@@ -30,7 +30,7 @@ extend PlanRuns:
         def aside(run: PlanRun&, node: i64, kinds: view[i64]) -> PlanRun error[RunError] can[Memory.Allocate, Abort.Panic]:
             within: mutable PlanRun = PlanRun{
                 nodes: run.nodes.clone(), links: run.links.clone(), experts: run.experts.clone(), messages: [], bound: [], chains: [], fillings: run.fillings.clone(), tasks: [], values: [],
-                spending: RunSpending{calls: run.spending.calls, funds: run.spending.funds, paid: 0.0}, limits: run.limits.clone(), watch: RunWatches::of(run.watch.expert), cached: false, told: []}
+                spending: RunSpending{calls: run.spending.calls, funds: run.spending.funds, paid: 0.0}, limits: run.limits.clone(), cached: false, told: []}
             _ = |within|
                 inputs: RunScope = with_inputs(&within, kinds, -1, top(run).scope.fillings, Everything, false)
                 _ = begun(&within, TaskStep.Ending, -1, inputs, 0)
@@ -43,7 +43,6 @@ extend PlanRuns:
             run.spending.calls <- run.spending.calls - calls
             run.spending.funds <- run.spending.funds - paid
             run.spending.paid <- run.spending.paid + paid
-            RunWatches::rejoined(&run.watch, &within.watch)
             for place in 0..<run.limits.count |run|:
                 run.limits[place].calls <- run.limits[place].calls - calls
                 run.limits[place].funds <- run.limits[place].funds - paid

@@ -1,0 +1,92 @@
+"""
+A piece that a library asks in one of its slots shows nothing of what it does there, so that no other is made from it
+(`CALLING` and `ASKING` in `test_native_kernel.py`). `example.e40` has `total` in its slot, or a plan that asks `total`. What
+`example.e40` itself does is shown as ever. The program exits with the number of the first check that fails.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "../../../src/nca/native/public/routes/route_consolidation.elisa"
+include "../../../src/nca/native/public/planning/composed_plans.elisa"
+
+const Trusted: sview[1] = ["example.issuer"]
+const Cases: sview[1] = ["example.case"]
+
+# No expert is the program's own.
+handler static NoneOwn() for OwnExperts:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]], authority: Authority) -> OwnAnswer:
+        OwnAnswer.Failed
+
+handler static OneNumber(number: u8) for RouteExamples:
+    def given(route: RouteNumber, case: sview) -> darray[darray[u8]]?:
+        [[number]]
+    def judged(route: RouteNumber, case: sview, answer: view[u8]) -> bool:
+        true
+
+handler static Unchanging() for ExpertContents:
+    def content(expert: ExpertNumber) -> darray[u8]:
+        [1]
+
+# A store with one object for the route, and what an issuer attests of it.
+def attested() -> PackageStore error[PackageStoreError, AttestationError, CanonicalValueError] can[Abort.Panic, Memory.Allocate]:
+    store: mutable PackageStore = PackageStores::empty()
+    _ = |store|
+        manifest: ObjectManifest =
+            signature: ManifestContract = ManifestContract{inputs: ["example.n"], output: "example.out", slots: []}
+            costs: ObjectCosts = ObjectCosts{cost: ObjectNumber.Real(1.0), calls: [], expected: null}
+            ObjectManifest{identity: "example.route", version: "1", contract: ObjectContract{signature: signature, relevant: []}, costs: costs, effects: [], witness: null}
+        arguments: darray[CanonicalField] = []
+        _ = try PackageStores::put(&store, PackageObject.Expert(ExpertObject{manifest: manifest, entry: "example:expert", arguments: try CanonicalValues::object(arguments[:]), weights: null, size: 0, dependencies: [], accounts_inside: false}))
+        name: darray[u8] = PackageStores::reference(&store, 0)
+        outcomes: darray[RecordOutcome] = [RecordOutcome{record: case, right: true} for case in Cases]
+        _ = try PackageStores::put(&store, PackageObject.Claim(Attestations::named(try Attestations::retained_evaluation(name[:].sview(), outcomes[:]), Trusted[0])))
+    store
+
+def table_of(kernel: mutable Kernel&, store: PackageStore&, scope: Kernels::ScopeNumber) -> PlanRouteTable error[KernelError, PlanRouteError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    inputs: sview[1] = ["example.n"]
+    nothing: i64[1] = [0]
+    goal: Kernels::Goal = Kernels::Goal{inputs: inputs[:], output: "example.out", required: nothing[0:0]}
+    plan: Kernels::PlanNumber = get (try (Kernels::plan(kernel, goal, scope) can Global{Read,Write})) else raise KernelError.Unknown
+    name: darray[u8] = PackageStores::reference(store, 0)
+    routes: PlanRoute[1] = [PlanRoute{name: name[:].sview(), inputs: inputs[:], output: "example.out", plan: plan}]
+    can ExpertContents with Unchanging():
+        return try PlanRoutes::table(kernel, store, TrustedIssuers.Named(Trusted[:]), routes[:])
+
+# How often a piece is shown for a number, or -1 where a slot hides it and -2 where something else is wrong.
+def times_shown(table: PlanRouteTable&, kernel: Kernel&, piece: ExpertNumber, number: u8) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    training: TrainingCases[1] = [TrainingCases{route: RouteNumber{number: 0}, cases: Cases[:]}]
+    can OwnExperts with NoneOwn():
+        can RouteExamples with OneNumber(number):
+            catch (PieceConsolidation::recorded(table, kernel, piece, training[:], Allowance{calls: 10}) can Global{Read,Write}):
+                examples: return examples.count.i64()
+                error reason: return -1 if reason is ConsolidationError.Slot(0) else -2
+
+# A scope in which a plan that asks `total` fills the slot, and that plan as an expert.
+def around(kernel: mutable Kernel&, caller: ExpertNumber, total: ExpertNumber) -> (within: Kernels::ScopeNumber, piece: ExpertNumber) error[KernelError, StepError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    can Global{Read,Write}:
+        within: Kernels::ScopeNumber = Kernels::scope(kernel)
+        try Kernels::enter(kernel, within, caller)
+        piece: ExpertNumber = |kernel|
+            plan: Kernels::PlanNumber = try ComposedPlans::of_expert(kernel, total)
+            try Kernels::install_plan(kernel, plan, Kernels::PlanExpert{identity: "example.around", version: "1", inputs: ["example.n"], output: "example.total", allowed: Allowance{calls: 5}}, within)
+        return (within, piece)
+
+def run() -> i32 error[KernelError, StepError, PlanRouteError, PackageStoreError, AttestationError, CanonicalValueError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+        caller: ExpertNumber = try Kernels::install_library(&kernel, "./e40.so")
+        total: ExpertNumber = |kernel|
+            asked: Kernels::Question[2] = [Kernels::Question{inputs: ["example.n"], output: "example.square"}, Kernels::Question{inputs: ["example.n"], output: "example.unknown"}]
+            try Kernels::install_library(&kernel, "./total.so", questions: asked[:])
+        store: PackageStore = try attested()
+        table: PlanRouteTable = try table_of(&kernel, &store, Kernels::shared())
+        # The slot is called once for 4 and twice for 5.
+        return 1 if times_shown(&table, &kernel, total, 4) != -1 or times_shown(&table, &kernel, total, 5) != -1
+        return 2 if times_shown(&table, &kernel, caller, 4) != 1
+        within, piece = try around(&kernel, caller, total)
+        other: PlanRouteTable = try table_of(&kernel, &store, within)
+        return 3 if times_shown(&other, &kernel, piece, 4) != -1
+        return 0 if times_shown(&other, &kernel, caller, 5) == 1 else 4
+
+def main() -> i32 can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}]:
+    catch (run() can Global{Read,Write}):
+        status: status
+        error _: 99

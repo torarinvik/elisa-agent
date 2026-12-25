@@ -43,7 +43,7 @@ error ConsolidationError:
     Unused(route: i64)
     # The piece works inside an expert that is a plan itself, where no other can take its place.
     Inside(route: i64)
-    # A library asks the piece in one of its slots, where nobody notes what it is given.
+    # A library asks the piece in one of its slots, which is not among what the plan itself asks of it.
     Slot(route: i64)
     # The gate may still draw the case with this place among all training cases.
     Undrawn(case: i64)
