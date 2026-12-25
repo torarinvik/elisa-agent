@@ -66,7 +66,7 @@ module SignInterface:
             return Shape if signs.len != 1
             read: SignRule = SignRule{rounds: rule.rounds, most: rule.most, settled: rule.settled, unseen: rule.unseen, prior: rule.prior, fitted: rule.fitted != 0, sample: rule.sample}
             catch SignLearning::opened(read, rule.contexts != 0, holds):
-                learner: Handles::settled[SignLearner](learner, signs)
+                learner: Handles::settled[SignLearner](move learner, signs)
                 error _: Range
 
         def close(signs: uintptr) -> void can[Abort.Panic, Memory.Release, Unsafe.PointerCast]:
