@@ -101,6 +101,8 @@ module HostedRuns:
                 try next_element(run, numbers)
             elif action == PlanRuns::Collect:
                 collected(run, numbers)
+            elif action == PlanRuns::Shown:
+                numbers[run.told[2]]
             else:
                 raise HostedError.Shape
 
@@ -124,6 +126,8 @@ module HostedRuns:
                 Trails::noted(&following.trail, TrailOrigin.Expert(run.told[1]), run.told[6:])
             elif following.action == PlanRuns::Look:
                 Trails::noted(&following.trail, TrailOrigin.Expert(run.told[1]), run.told[4:])
+            elif following.action == PlanRuns::Shown:
+                Trails::noted(&following.trail, TrailOrigin.Expert(run.told[1]), run.bound[run.told[3]:run.told[3] + run.told[4]])
             elif following.action == PlanRuns::Next:
                 Trails::noted(&following.trail, TrailOrigin.Element(run.told[3]), run.told[2:3])
             elif following.action == PlanRuns::Collect:

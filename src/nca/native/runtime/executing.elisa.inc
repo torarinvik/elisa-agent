@@ -6,8 +6,8 @@ The host keeps what flows between the experts. Here a value, called a message, i
 got it, and a demand is a number the host gives: 0 for everything, 1 for nothing. The run tells the host one thing to do
 after another, and is told what came of it.
 """
+
 include "../public/allowance.elisa"
-include "./run_watches.elisa.inc"
 
 const enum PlanKind of u8:
     Given
@@ -27,9 +27,10 @@ struct PlanNode:
 
 struct PlanExpert:
     cost: f64
-    # Whether it says what it reads of each argument, and whether an open question among them matters to it.
+    # Whether it says what it reads, whether an open question matters to it, and whether the host is told its answers as a plan's.
     reads: bool
     weighs: bool
+    shown: mutable bool
     # The node that ends the plan which runs in its place, or -1, and what that run may spend at most, if that is limited.
     inside: i64
     allowed: mutable Allowance?
@@ -141,7 +142,6 @@ struct PlanRun:
     spending: mutable RunSpending
     # The experts that are plans, with an allowance each, whose plans are running, the innermost last.
     limits: mutable darray[RunLimit]
-    watch: mutable RunWatch
     # Whether the host keeps results of experts.
     cached: bool
     # What the host is told: an action and its numbers. The array is filled again each time.
@@ -271,7 +271,8 @@ module PlanRuns:
 
         # Tell the host COUNT of the values too, from FIRST on.
         def appended(run: mutable PlanRun&, first: usize, count: usize) -> bool can[Memory.Allocate, Abort.Panic]:
-            run.told.extend(run.values[first:first + count])
+            for place in first..<(first + count) |run|:
+                run.told.push(run.values[place])
             true
 
         def answered_for(run: mutable PlanRun&, task: RunTask, place: i64) -> bool can[Memory.Allocate, Abort.Panic]:
@@ -316,7 +317,8 @@ module PlanRuns:
         # A plan runs in the place of an application, on the arguments, and may call these fillings.
         def opened_up(run: mutable PlanRun&, task: RunTask, inside: i64, fillings: i64) -> bool can[Memory.Allocate, Abort.Panic]:
             first: i64 = run.bound.count.i64()
-            run.bound.extend(run.values[task.base:])
+            for place in task.base..<run.values.count |run|:
+                run.bound.push(run.values[place])
             run.values.resize(task.base)
             if run.experts[run.nodes[task.node].detail].allowed is allowed:
                 run.limits.push(RunLimit{expert: run.nodes[task.node].detail, calls: calls_of(allowed), funds: funds_of(allowed)})
@@ -334,10 +336,11 @@ module PlanRuns:
         # The end of a plan that ran within an allowance: its message is the expert's.
         def unlimited(run: mutable PlanRun&, task: RunTask) -> bool can[Memory.Allocate, Abort.Panic]:
             _ = run.limits.pop()
+            node: PlanNode = run.nodes[task.node]
             message: i64 = taken(run)
-            if run.nodes[task.node].detail == run.watch.expert:
-                RunWatches::answered(&run.watch, run.bound[task.place:task.place + run.nodes[task.node].arguments], message)
-            finished(run, message)
+            return finished(run, message) if not run.experts[node.detail].shown
+            _ = finished(run, arrived(run, node.output))
+            tell(run, Shown, [node.detail, message, task.place, node.arguments][:])
 
         def spend(run: mutable PlanRun&, cost: f64) -> void error[RunError] can[Abort.Panic]:
             raise RunError.Cost if cost > run.spending.funds
@@ -359,7 +362,7 @@ module PlanRuns:
         # What came of an invocation: an answer, a question in place of one, or a question in its course.
         def replied(run: mutable PlanRun&, task: RunTask, outcome: i64, provisional: bool) -> bool error[RunError] can[Memory.Allocate, Abort.Panic]:
             node: PlanNode = run.nodes[task.node]
-            return answered_with(run, task, arrived(run, node.output)) if outcome == 0
+            return finished(run, arrived(run, node.output)) if outcome == 0
             raise RunError.Shape if outcome != 1 and outcome != 2
             if outcome == 1:
                 run.messages.push(RunMessage{kind: node.output, asker: node.detail, chain: task.scope.chain, provisional: provisional})
@@ -367,11 +370,6 @@ module PlanRuns:
             else:
                 moved(run, TaskStep.Resuming, 0)
                 begun(run, TaskStep.Asking, task.node, task.scope, -1)
-
-        def answered_with(run: mutable PlanRun&, task: RunTask, message: i64) -> bool can[Memory.Allocate, Abort.Panic]:
-            if run.nodes[task.node].detail == run.watch.expert:
-                RunWatches::answered(&run.watch, run.values[task.base:task.base + run.nodes[task.node].arguments.usize()], message)
-            finished(run, message)
 
         def looked(run: mutable PlanRun&, task: RunTask, found: bool) -> bool error[RunError] can[Memory.Allocate, Abort.Panic]:
             return try invoked(run, task) if not found
@@ -483,7 +481,7 @@ module PlanRuns:
             run.links.extend([child + node for child in columns.links])
             for place, cost in columns.costs.enumerate() |run|:
                 inside: i64 = columns.experts[ExpertColumns * place + 1]
-                run.experts.push(PlanExpert{cost: cost, reads: columns.experts[ExpertColumns * place] % 2 != 0, weighs: columns.experts[ExpertColumns * place] / 2 % 2 != 0, inside: inside + node if inside >= 0 else -1, allowed: null, slot: -1})
+                run.experts.push(PlanExpert{cost: cost, reads: columns.experts[ExpertColumns * place] % 2 != 0, weighs: columns.experts[ExpertColumns * place] / 2 % 2 != 0, shown: false, inside: inside + node if inside >= 0 else -1, allowed: null, slot: -1})
             node
 
         def add_nodes(run: mutable PlanRun&, columns: view[i64], link: i64, expert: i64) -> void can[Memory.Allocate, Abort.Panic]:
@@ -513,10 +511,12 @@ module PlanRuns:
         const Resume: i64 = 10
         const Next: i64 = 11
         const Resolve: i64 = 12
+        # An expert that is a plan answered with this message, which now counts as a new one. It was given those bound here.
+        const Shown: i64 = 13
 
         def empty(allowed: Allowance, cached: bool) -> PlanRun error[RunError] can[Memory.Allocate]:
             raise RunError.Shape if not Spending::sound(allowed)
-            PlanRun{nodes: [], links: [], experts: [], messages: [], bound: [], chains: [], fillings: [], tasks: [], values: [], spending: RunSpending{calls: calls_of(allowed), funds: funds_of(allowed), paid: 0.0}, limits: [], watch: RunWatches::of(-1), cached: cached, told: []}
+            PlanRun{nodes: [], links: [], experts: [], messages: [], bound: [], chains: [], fillings: [], tasks: [], values: [], spending: RunSpending{calls: calls_of(allowed), funds: funds_of(allowed), paid: 0.0}, limits: [], cached: cached, told: []}
 
         # Begin the run of a plan that ends at ROOT on inputs of these types, the first messages the host has.
         def opened(run: mutable PlanRun&, columns: PlanColumns, root: i64, kinds: view[i64], checked: bool) -> void error[RunError] can[Memory.Allocate, Abort.Panic]:

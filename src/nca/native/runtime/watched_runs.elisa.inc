@@ -1,5 +1,6 @@
 """
-Runs of a kernel's plan that also give what one of its experts was asked and answered.
+Runs of a kernel's plan that also give what one of its experts was asked and answered. Such a run keeps a trail, which names the
+expert of each message. An expert that is a plan itself is asked by nobody, so the run is told to show what that one answers.
 """
 include "./kernel_library.elisa.inc"
 
@@ -7,28 +8,49 @@ struct WatchedRun:
     attempt: Kernels::Attempt
     # In the order in which the expert answered.
     calls: darray[Kernels::ExpertCall]
-    # Whether a library asked the expert in one of its slots, which is not among the calls.
+    # Whether the expert answered in one of the slots that a library calls, which is not among the calls.
     missed: bool
+
+extend PlanRuns:
+    public:
+        # Has the host told what an expert answers each time, if that is a plan.
+        def showing(run: mutable PlanRun&, expert: i64) -> void can[Abort.Panic]:
+            requires expert >= 0 and expert < run.experts.count.i64()
+            run.experts[expert].shown <- true
 
 extend Native:
     public:
-        # What the watched expert of a run was given and answered, where it takes so many values.
-        def calls_seen(asking: ByteRun&, following: Following&, store: ByteMessages&, inputs: usize) -> darray[Kernels::ExpertCall] can[Memory.Allocate, Abort.Panic]:
+        # What the expert at a place was given and answered in a run with a trail, where it takes so many values. Behind these the
+        # trail has what the expert heard in its course.
+        def calls_of(trail: RunTrail&, numbers: view[ValueNumber], store: ByteMessages&, expert: i64, inputs: usize) -> darray[Kernels::ExpertCall] can[Memory.Allocate, Abort.Panic]:
             [Kernels::ExpertCall{
-                inputs: [bytes_of(store, following.numbers[message]).clone() for message in given],
-                output: bytes_of(store, following.numbers[asking.run.watch.answers[place]]).clone()}
-             for place, given in RunWatches::calls(&asking.run.watch, inputs).enumerate()]
+                inputs: [bytes_of(store, numbers[parent]).clone() for parent in Rows::row(&trail.parents, place.i64())[0:inputs]],
+                output: bytes_of(store, numbers[place]).clone()}
+             for place, origin in trail.origins.enumerate() if is_of(origin, expert)]
+
+        def is_of(origin: TrailOrigin, expert: i64) -> bool:
+            origin is TrailOrigin.Expert(place) and place == expert
 
 extend KernelLibrary:
     private:
+        # Only a run whose libraries call slots needs a record of what is said there.
         def worked_watching(state: KernelState&, plan: Kernels::PlanNumber, given: view[Kernels::Value], expert: ExpertNumber, allowed: Allowance, granted: Kernels::Granted) -> WatchedRun error[KernelError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
-            work: mutable RunWork =
-                number: i64 = try admitted(state, plan, granted)
-                try (work_begun(state, &state.plans[number], given, allowed, RunKeeping{trail: false, slots: null, results: false}) can Global{Read,Write})
+            number: i64 = try admitted(state, plan, granted)
+            if any asked in state.plans[number].table.experts where calls_slots(state, asked):
+                slots: mutable SlotRecord = SlotTrails::opened()
+                SlotTrails::entered(&slots, 0)
+                return try (worked_showing(state, number, given, expert, allowed, granted, &slots) can Global{Read,Write})
+            try (worked_showing(state, number, given, expert, allowed, granted, null) can Global{Read,Write})
+
+        def worked_showing(state: KernelState&, plan: i64, given: view[Kernels::Value], expert: ExpertNumber, allowed: Allowance, granted: Kernels::Granted, slots: mutable SlotRecord&?) -> WatchedRun error[KernelError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            work: mutable RunWork = |slots|
+                try (work_begun(state, &state.plans[plan], given, allowed, RunKeeping{trail: true, slots: slots, results: false}) can Global{Read,Write})
             # Nobody has answered yet.
-            work.asking.run.watch <- RunWatches::of(place_itself(state, plan.number, expert))
+            place: i64 = place_itself(state, plan, expert)
+            PlanRuns::showing(&work.asking.run, place)
             attempt: Kernels::Attempt = work_ended(&work, described(state), granted) can Global{Read,Write}
-            WatchedRun{attempt: attempt, calls: Native::calls_seen(&work.asking, &work.following, &work.store, manifest(state, expert).contract.inputs.count), missed: work.asking.run.watch.missed}
+            calls: darray[Kernels::ExpertCall] = Native::calls_of(&work.following.trail, work.following.numbers[:], &work.store, place, manifest(state, expert).contract.inputs.count)
+            WatchedRun{attempt: attempt, calls: calls, missed: work.asking.filled is record and (any said in record.levels[0].messages where Native::is_of(said.origin, place))}
 
         # The place of an expert that the plan asks itself.
         def place_itself(state: KernelState&, plan: i64, expert: ExpertNumber) -> i64 can[Abort.Panic]:
@@ -38,7 +60,8 @@ extend KernelLibrary:
                     break
 
     public:
-        # Runs a plan as `attempted` does, and gives what it asked of one expert meanwhile, also where it stops.
+        # Runs a plan as `attempted` does, and gives what it asked of one expert meanwhile, also where it stops. The plan has to
+        # ask that expert itself.
         def attempted_watching(state: KernelState&, plan: Kernels::PlanNumber, given: view[Kernels::Value], expert: ExpertNumber, allowed: Allowance, granted: Kernels::Granted) -> WatchedRun can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
             run: WatchedRun =
                 catch (worked_watching(state, plan, given, expert, allowed, granted) can Global{Read,Write}):

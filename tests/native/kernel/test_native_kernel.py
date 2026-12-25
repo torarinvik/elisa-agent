@@ -435,6 +435,7 @@ def test_a_library_that_calls_its_slot(tmp_path: Path) -> None:
         source.write_text(text)
         built(source, source.with_suffix(".so"))
     run_program("calling", tmp_path)
+    run_program("slotted_pieces", tmp_path)
 
 
 def test_libraries_that_cannot_be_opened_again(tmp_path: Path) -> None:
