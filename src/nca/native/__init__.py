@@ -11,7 +11,8 @@ the running interpreter:
 
 The first command compiles the program ``elisa-agent-build``, which builds native
 code and which the second one runs. Both use ``elisac-stage1`` from ``PATH`` or
-``ELISA_STAGE1``, and the second also takes ``--compiler``. Kernels include
+``ELISA_STAGE1``, and the second also takes ``--compiler``. It builds what
+changed since the last build, or everything with ``--rebuild``. Kernels include
 shared learning algorithms from Elisa Learn's Elisa sources: name their folder
 (``src`` of an Elisa Learn checkout or source distribution) with ``--learn`` or
 ``ELISA_LEARN_SOURCES``.

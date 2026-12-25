@@ -23,10 +23,14 @@ struct BuildRequest:
     names: mutable darray[sview]
     packages: mutable darray[sview]
     sources: mutable darray[sview]
+    # Whether to build what did not change too.
+    again: mutable bool
 
 module BuildRequests:
     private:
         const Options: sview[9] = ["--compiler", "--runtime", "--learn", "--python", "--expert", "--output", "--package", "--source", "--show"]
+
+        const Again: sview = "--rebuild"
 
         struct ReadOption:
             option: sview
@@ -47,7 +51,7 @@ module BuildRequests:
                 _: raise UsageError.Unknown
 
         def empty(question: BuildQuestion) -> BuildRequest:
-            BuildRequest{question: question, compiler: "", runtime: "", learn: "", python: "", expert: "", output: "", names: [], packages: [], sources: []}
+            BuildRequest{question: question, compiler: "", runtime: "", learn: "", python: "", expert: "", output: "", names: [], packages: [], sources: [], again: false}
 
         def noted(request: mutable BuildRequest, read: ReadOption) -> BuildRequest error[UsageError] can[Memory.Allocate]:
             match read.option:
@@ -71,6 +75,8 @@ module BuildRequests:
                     read: ReadOption = try option(words[place:])
                     if read.words > 0:
                         request <- try noted(request, read)
+                    elif words[place] == Again:
+                        request.again <- true
                     else:
                         raise UsageError.Unknown if sview_starts_with(words[place], "-")
                         request.names.push(words[place])
@@ -78,7 +84,7 @@ module BuildRequests:
             request
 
         def usage() -> sview:
-            "usage: python -m nca.native [-h] [--compiler COMPILER] [--package PACKAGE] [--expert EXPERT] [--runtime RUNTIME]\n                            [--output OUTPUT] [--learn LEARN] [--python PYTHON] [--source SOURCE] [--show {tools,flags}]\n                            [names ...]\n"
+            "usage: python -m nca.native [-h] [--compiler COMPILER] [--package PACKAGE] [--expert EXPERT] [--runtime RUNTIME]\n                            [--output OUTPUT] [--learn LEARN] [--python PYTHON] [--source SOURCE] [--show {tools,flags}]\n                            [--rebuild] [names ...]\n"
 
         def help() -> sview:
-            "\nBuild the native kernels.\n\n  names                 kernels by name or package path (default: all except old_stores, which needs SQLite)\n  --compiler COMPILER   the Elisa stage1 compiler (default: ELISA_STAGE1, or elisac-stage1 on PATH)\n  --package PACKAGE     installed package whose kernels and standalone experts to build, each expert beside its source\n                        (repeatable; default: nca.native)\n  --expert EXPERT       standalone expert source\n  --runtime RUNTIME     matching Elisa runtime object for standalone experts (default: ELISA_RUNTIME_OBJ, or the one\n                        installed with the compiler)\n  --output OUTPUT       standalone shared library path\n  --learn LEARN         Elisa Learn's Elisa source folder (default: ELISA_LEARN_SOURCES)\n  --python PYTHON       the interpreter to build kernels for, which finds the packages (default: python3)\n  --source SOURCE       the source of a kernel to build beside it (repeatable)\n  --show {tools,flags}  tell the compiler and its runtime object, or the words that native code is compiled with\n"
+            "\nBuild the native kernels whose sources, compiler, flags or Python changed since they were built.\n\n  names                 kernels by name or package path (default: all except old_stores, which needs SQLite)\n  --compiler COMPILER   the Elisa stage1 compiler (default: ELISA_STAGE1, or elisac-stage1 on PATH)\n  --package PACKAGE     installed package whose kernels and standalone experts to build, each expert beside its source\n                        (repeatable; default: nca.native)\n  --expert EXPERT       standalone expert source\n  --runtime RUNTIME     matching Elisa runtime object for standalone experts (default: ELISA_RUNTIME_OBJ, or the one\n                        installed with the compiler)\n  --output OUTPUT       standalone shared library path\n  --learn LEARN         Elisa Learn's Elisa source folder (default: ELISA_LEARN_SOURCES)\n  --python PYTHON       the interpreter to build kernels for, which finds the packages (default: python3)\n  --source SOURCE       the source of a kernel to build beside it (repeatable)\n  --show {tools,flags}  tell the compiler and its runtime object, or the words that native code is compiled with\n  --rebuild             build what did not change too\n"

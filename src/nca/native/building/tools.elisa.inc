@@ -33,6 +33,9 @@ module BuildPlaces:
             "estimation/softmax.elisa",
             "estimation/temperature.elisa"]
 
+        # Where a compiler's own folder has its run-time object.
+        const Built: sview = "build/runtime/elisacore_runtime.o"
+
         # The tools that the environment names, or else those that are installed. What a caller chose goes before these.
         def tools(core: view[u8], compiler: sview, runtime: sview, learn: sview) -> BuildTools can[Memory.Allocate, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             found: darray[u8] =
@@ -54,6 +57,10 @@ module BuildPlaces:
             return path[0:0] if stroke < 0
             path[:max(stroke, 1).usize()]
 
+        # The last name in a path.
+        def name_of(path: sview) -> sview can[Abort.Panic]:
+            path[(sview_find_last_byte(path, 47) + 1).usize():]
+
         # The path of what a folder holds. Nothing is the folder that the program was started in.
         def within(folder: view[u8], name: sview) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             HomePrograms::joined([folder.sview(), "/" if folder.len > 0 and folder[folder.len - 1] != 47 else "", name][:])
@@ -62,6 +69,28 @@ module BuildPlaces:
         def followed(path: view[u8]) -> darray[u8] can[Memory.Allocate, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             real: darray[u8] = get file_followed(HomeFiles::named(HomeFiles::ended(path)[:])) else return path.clone()
             real[:real.count - 1].clone()
+
+        # The compiler's own program, which launchers of it start, or nothing where it is not found.
+        def compiled_product(tools: BuildTools&) -> darray[u8] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            candidates: darray[darray[u8]] =
+                launcher: darray[u8] = followed(tools.compiler[:])
+                installation: view[u8] = folder_of(folder_of(launcher[:]))
+                [Program::variable("ELISA_STAGE1_BIN"), within(installation, Product), within(installation, BundledProduct), launcher]
+            first_where(candidates, is_program)
+
+        # The ordinary files right in a folder by their paths, in order, or none where there is no such folder.
+        def files_in(folder: view[u8]) -> darray[darray[u8]] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            directory: Directory = try Directories::open(HomeFiles::named(HomeFiles::ended(folder)[:])) else return []
+            defer block:
+                _ = Directories::close(directory)
+            files: mutable darray[darray[u8]] =
+                while true |files: darray[darray[u8]] = []| -> files:
+                    path: darray[u8] =
+                        name: sview = get Directories::next(directory) else break
+                        within(folder, name)
+                    files.push(path) if is_file(path[:])
+            sort[darray[u8]](files, earlier)
+            files
 
         def is_file(path: view[u8]) -> bool can[Memory.Allocate, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             kind_of(path) == Ordinary
@@ -75,13 +104,23 @@ module BuildPlaces:
         const Ordinary: u32 = 32768
         const Folder: u32 = 16384
         const MayRun: i32 = 1
+        const Product: sview = "bin/elisac-stage1"
+        const BundledProduct: sview = "lang/bundled/compiler/bin/elisac-stage1"
         const Object: sview = "elisacore_runtime.o"
-        const Built: sview = "build/runtime/elisacore_runtime.o"
         const Bundled: sview = "lang/bundled/compiler/build/runtime/elisacore_runtime.o"
 
         def kind_of(path: view[u8]) -> u32 can[Memory.Allocate, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             return 0 if path.len == 0
             (get file_status(HomeFiles::named(HomeFiles::ended(path)[:])) else 0) & Kinds
+
+        def earlier(left: darray[u8], right: darray[u8]) -> bool can[Abort.Panic]:
+            CanonicalJson::before(left[:], right[:])
+
+        # Whether a file is a program by itself, and no script that the system starts another program for.
+        def is_program(path: view[u8]) -> bool can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            return false if not is_file(path)
+            content: darray[u8] = try DigestFiles::contents(HomeFiles::ended(path)[:]) else return false
+            not sview_starts_with(content[:].sview(), "#!")
 
         def either(chosen: sview, otherwise: darray[u8]) -> darray[u8] can[Memory.Allocate]:
             chosen[:].clone() if chosen.len > 0 else otherwise
@@ -104,7 +143,7 @@ module BuildPlaces:
                 [within(beside, Object), within(folder_of(beside), Built), within(folder_of(beside), Bundled)]
             first_where(candidates, is_file)
 
-        def first_where(paths: darray[darray[u8]], holds: fn(view[u8]) -> bool can[Memory.Allocate, Blocking.IO, Abort.Panic, Unsafe.PointerCast]) -> darray[u8] can[Memory.Allocate, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+        def first_where(paths: darray[darray[u8]], holds: fn(view[u8]) -> bool can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]) -> darray[u8] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             for path in paths:
                 return path.clone() if holds(path[:])
             []

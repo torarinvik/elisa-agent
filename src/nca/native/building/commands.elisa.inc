@@ -74,8 +74,10 @@ module BuildCommands:
             BuildPlaces::followed(source)[:].sview() == BuildPlaces::followed(BuildPlaces::within(tools.core[:], OldStores)[:])[:].sview()
 
         # Builds everything, and only then gives each product its place.
-        def built(tools: BuildTools&, python: AskedPython&, sources: view[NamedSource]) -> void error[BuildRefusal] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
-            stage: mutable BuildStage = LibraryBuilds::opened(StopRequests::held() can Global{Read,Write})
+        def built(tools: BuildTools&, python: AskedPython&, sources: view[NamedSource], again: bool) -> void error[BuildRefusal] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
+            stage: mutable BuildStage =
+                common: InputDigest? = try (LibraryBuilds::common(tools) can Global.Read) else raise BuildRefusal.Build(BuildError.Learn, [])
+                LibraryBuilds::opened((StopRequests::held() can Global{Read,Write}), common, again)
             defer block:
                 LibraryBuilds::closed(&stage)
             for role in [SourceRole.Expert, SourceRole.Kernel] |stage|:
@@ -84,7 +86,8 @@ module BuildCommands:
                         catch (one(&stage, tools, PythonTarget{program: python.program[:].sview(), suffix: python.suffix[:].sview()}, &source) can Global{Read,Write}):
                             _: pass
                             error reason: raise BuildRefusal.Build(reason, source.path.clone())
-            try LibraryBuilds::settled(&stage) else raise BuildRefusal.Build(BuildError.Folder, [])
+            try (LibraryBuilds::settled(&stage, tools) can Global.Read) else raise BuildRefusal.Build(BuildError.Folder, [])
+            said(1, ["built ", HomePrograms::decimal(stage.built)[:].sview(), ", kept ", HomePrograms::decimal(stage.kept)[:].sview(), "\n"][:])
 
         def one(stage: mutable BuildStage&, tools: BuildTools&, target: PythonTarget, source: NamedSource&) -> void error[BuildError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
             path: sview = source.path[:].sview()
@@ -101,7 +104,7 @@ module BuildCommands:
             catch (LibraryBuilds::expert(&stage, tools, source, place) can Global{Read,Write}):
                 _: pass
                 error reason: raise BuildRefusal.Build(reason, source[:].clone())
-            try LibraryBuilds::settled(&stage) else raise BuildRefusal.Build(BuildError.Folder, place[:].clone())
+            try (LibraryBuilds::settled(&stage, tools) can Global.Read) else raise BuildRefusal.Build(BuildError.Folder, place[:].clone())
 
         def told_tools(tools: BuildTools&) -> void can[Memory.Allocate, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             said(1, ["ELISA_STAGE1=", tools.compiler[:].sview(), "\n"][:]) if tools.compiler.count > 0
@@ -129,7 +132,7 @@ module BuildCommands:
                     try chosen(why, tools, found[:], request.names[:])
             if tools.runtime.count == 0 and (any source in sources where source.role == SourceRole.Expert):
                 try refuse(why, ["building standalone experts needs --runtime or ELISA_RUNTIME_OBJ"][:])
-            try built(tools, &python, sources[:]) can Global{Read,Write}
+            try built(tools, &python, sources[:], request.again) can Global{Read,Write}
 
         def done(why: mutable darray[u8]&, tools: BuildTools&, request: BuildRequest&) -> void error[BuildRefusal] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
             match request.question:

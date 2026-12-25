@@ -436,8 +436,11 @@ beside it; sources exporting none are parts that others include. The work is don
 `elisa-agent-build` ([`native/building`](src/nca/native/building)), which `make -C src/nca/native/building` makes and which
 runs without Python for experts: `requests.elisa.inc` reads the line, `tools.elisa.inc` finds the compiler, its run-time
 object and Elisa Learn's sources, `sources.elisa.inc` finds what a package builds, and `builds.elisa.inc` stages the products
-and puts them in place together. Python's `nca.native` asks it for its tools and flags too. `tests/native/test_native_build.py` and
-`tests/native/test_episodes.py` cover both.
+and puts them in place together. `marks.elisa.inc` keeps what did not change: a mark in `__pycache__` beside each product is one
+digest of the files that the compiler says the source includes, of the compiler, the flags, the environment that it reads and
+the Python, and of the product itself, so a product that another build put there is built again. A single library by `--expert`
+gets no mark. Python's `nca.native` asks the program for its tools and flags too. `tests/native/test_native_build.py`,
+`tests/native/test_kept_products.py` and `tests/native/test_episodes.py` cover these.
 
 An expert that asks for sub-results while it works (§14, continuation
 requests) performs the effect `Requests.ask` of

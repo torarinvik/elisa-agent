@@ -1,15 +1,14 @@
 """Building and loading native code. The build program finds optional packages without a fixed catalog."""
 
 import os
-import re
 import signal
 import subprocess
 import sys
-import sysconfig
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
+from build_workshop import EXPERT, FAILING, KERNEL, SUFFIX, Workshop, built_workshop, learn_sources
 from without_kernel import without_kernel
 
 from nca import native
@@ -24,78 +23,9 @@ from nca.learning.state_machine import Machine
 from nca.learning.takeover import merge_choices, merge_states, practise, teach
 
 
-RUNTIME = "runtime.o"
-FAILING = "fails.elisa"
-COMPILER = f"""#!/bin/sh
-# Notes its words and what it finds changed, and writes what a compiler would.
-[ -n "$PYTHON_BIN$ELISA_STAGE1_PIC" ] && printf 'python=%s pic=%s\\n' "$PYTHON_BIN" "$ELISA_STAGE1_PIC" >> "$NOTED"
-printf '%s\\n' "$@" --- >> "$NOTED"
-while [ $# -gt 1 ]; do [ "$1" = -o ] && product=$2; shift; done
-printf replacement > "$product"
-name=$(basename "$1")
-case "$product" in *.o) exit 0 ;; esac
-[ "$name" = {FAILING} ] && exit 3
-[ "$name" = slow.elisa ] && echo started && exec sleep 30
-printf stub > "$(dirname "$product")/${{name%.elisa}}.pyi"
-"""
-LINKER = """#!/bin/sh
-printf '%s\\n' cc "$@" --- >> "$NOTED"
-while [ $# -gt 1 ]; do shift; done
-[ "$(basename "$1")" = fails.so ] && exit 4
-printf library > "$1"
-"""
-SUFFIX = sysconfig.get_config_var("EXT_SUFFIX")
-
-
-class Workshop:
-    """The build program with a compiler and a linker that only note what they are asked, and a package to build."""
-
-    def __init__(self, folder: Path) -> None:
-        self.package = folder / "hypothetical_parts"
-        (self.package / "experts").mkdir(parents=True)
-        (self.package / "__init__.py").write_text('"""Hypothetical plugin."""\n')
-        self.noted = folder / "noted"
-        self.compiler, self.runtime = folder / "tools/compiler", folder / "tools" / RUNTIME
-        self.compiler.parent.mkdir()
-        self.runtime.touch()
-        for program, text in ((self.compiler, COMPILER), (self.compiler.with_name("cc"), LINKER)):
-            program.write_text(text)
-            program.chmod(0o755)
-        kept = {name: value for name, value in os.environ.items() if not name.startswith("ELISA_") and name != "PYTHON_BIN"}
-        self.environment = kept | {"NOTED": str(self.noted), "PATH": f"{self.compiler.parent}:{os.environ['PATH']}",
-                                   "PYTHONPATH": f"{folder}:{Path(native.__file__).parents[2]}"}
-
-    def source(self, name: str, text: str) -> Path:
-        path = self.package / name
-        path.write_text(text)
-        return path
-
-    def run(self, *words: str) -> subprocess.CompletedProcess[str]:
-        """What the command answers. The compiler is named unless the words show something else."""
-        self.noted.write_text("")
-        return subprocess.run([sys.executable, "-m", "nca.native", "--compiler", str(self.compiler), *words],
-                              env=self.environment, capture_output=True, text=True, timeout=60, check=False)
-
-    def calls(self) -> list[list[str]]:
-        return [call.split("\n") for call in self.noted.read_text().split("\n---\n") if call]
-
-    def built(self) -> list[str]:
-        """The sources compiled, in the order of their compilation."""
-        return [Path(call[-1]).name for call in self.calls() if "cc" not in call]
-
-    def files(self) -> dict[str, bytes]:
-        return {str(path.relative_to(self.package)): path.read_bytes() for path in self.package.rglob("*") if path.is_file()}
-
-
-KERNEL = "# kernel fixture\nexport pymodule {}:\n    fn run\n"
-EXPERT = "export fn nca_step_v{}(\n"
-
-
 @pytest.fixture
 def workshop(tmp_path: Path) -> Workshop:
-    if not native.BUILDER.is_file():
-        pytest.skip("needs the program that builds native code: make -C src/nca/native/building")
-    return Workshop(tmp_path)
+    return built_workshop(tmp_path)
 
 
 def test_builder_finds_kernels_in_an_independently_installed_package(workshop: Workshop) -> None:
@@ -149,9 +79,7 @@ def test_a_failed_build_leaves_everything_that_was_installed(workshop: Workshop,
 def test_a_build_that_is_stopped_stops_its_compiler_and_leaves_nothing(workshop: Workshop, request_to_stop: signal.Signals) -> None:
     workshop.source("slow.elisa", KERNEL.format("slow"))
     before = set(workshop.package.iterdir())
-    words = ("--compiler", str(workshop.compiler), "--package", "hypothetical_parts")
-    with subprocess.Popen([sys.executable, "-m", "nca.native", *words], env=workshop.environment,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as build:
+    with workshop.start() as build:
         assert build.stdout is not None and build.stdout.readline() == "started\n"
         build.send_signal(request_to_stop)
         # Its output ends once the compiler, which shares it, has ended too.
@@ -241,17 +169,6 @@ def test_without_the_program_python_says_how_to_make_it(tmp_path: Path, monkeypa
             call()
     with pytest.raises(SystemExit, match=r"make -C .*building"):
         native.main()
-
-
-LEARN_INTERFACES = re.findall(r'^            "(\S+\.elisa)"', (Path(native.__file__).parent / "building/tools.elisa.inc").read_text(), re.MULTILINE)
-
-
-def learn_sources(tmp_path: Path) -> Path:
-    learn = tmp_path / "learn"
-    for name in LEARN_INTERFACES:
-        (learn / name).parent.mkdir(parents=True, exist_ok=True)
-        (learn / name).touch()
-    return learn
 
 
 def test_tools_are_those_the_environment_names_or_the_installed_ones(
