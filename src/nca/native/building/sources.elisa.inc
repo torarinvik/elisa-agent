@@ -20,6 +20,8 @@ struct NamedSource:
     path: darray[u8]
     name: darray[u8]
     role: SourceRole
+    # The package that was asked for and has it, or nothing for a source that was named by its path.
+    package: darray[u8]
 
 module PackageSources:
     public:
@@ -32,7 +34,7 @@ module PackageSources:
         def found(folders: view[PackageFolder]) -> darray[NamedSource] error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             sources: mutable darray[NamedSource] =
                 for folder in folders |sources: mutable darray[NamedSource] = []| -> sources:
-                    sources <- try gathered(sources, folder.path[:], folder.package[:].sview())
+                    sources <- try gathered(sources, folder.path[:], folder.package[:].sview(), folder.package[:].sview())
             sort[NamedSource](sources, earlier)
             for place, source in sources.enumerate() |single: darray[NamedSource] = []| -> single:
                 if place == 0 or sources[place - 1].path[:].sview() != source.path[:].sview():
@@ -71,16 +73,16 @@ module PackageSources:
             sview_starts_with(line, opening) and (any step in Steps[:] where sview_starts_with(line[opening.len:], step))
 
         # Adds the sources in a folder and in those below it. Links to other folders are not followed.
-        def gathered(sources: mutable darray[NamedSource], folder: view[u8], name: sview) -> darray[NamedSource] error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+        def gathered(sources: mutable darray[NamedSource], folder: view[u8], name: sview, package: sview) -> darray[NamedSource] error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             for entry in try entries(folder) |sources| -> sources:
                 path: darray[u8] = BuildPlaces::within(folder, entry[:].sview())
                 if BuildPlaces::is_folder(path[:]):
                     if not file_link(HomeFiles::named(HomeFiles::ended(path[:])[:])):
-                        sources <- try gathered(sources, path[:], HomePrograms::joined([name, ".", entry[:].sview()][:])[:].sview())
+                        sources <- try gathered(sources, path[:], HomePrograms::joined([name, ".", entry[:].sview()][:])[:].sview(), package)
                 elif sview_ends_with(entry[:].sview(), Ending) and entry.count > Ending.len:
                     role: SourceRole = role_of((try DigestFiles::contents(HomeFiles::ended(path[:])[:]) else raise HomeError.File)[:])
                     if role != SourceRole.Part:
-                        sources.push(NamedSource{path: path.clone(), name: HomePrograms::joined([name, ".", entry[:entry.count - Ending.len].sview()][:]), role: role})
+                        sources.push(NamedSource{path: path.clone(), name: HomePrograms::joined([name, ".", entry[:entry.count - Ending.len].sview()][:]), role: role, package: package[:].clone()})
 
         def entries(folder: view[u8]) -> darray[darray[u8]] error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             directory: Directory = try Directories::open(HomeFiles::named(HomeFiles::ended(folder)[:])) else raise HomeError.File
