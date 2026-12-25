@@ -1,6 +1,7 @@
 include "./packages/python.elisa.inc"
 include "./packages/python_canonical.elisa.inc"
 include "./packages/python_objects.elisa.inc"
+include "./evidence/python_claims.elisa.inc"
 
 export pymodule artifacts:
     class ObjectStore = ObjectStore
@@ -24,3 +25,6 @@ export pymodule artifacts:
     fn experts = ObjectStores::experts
     fn missing = ObjectStores::missing
     fn scopes = ObjectStores::scopes
+    fn claimed_outcomes = PythonClaims::outcomes
+    fn claimed_exact = PythonClaims::exact
+    fn claimed_refuted = PythonClaims::refuted

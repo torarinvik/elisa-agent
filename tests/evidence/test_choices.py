@@ -11,7 +11,7 @@ import pytest
 from nca import evidence, native
 from nca.abi import Contract, Manifest, Message, Module
 from nca.evidence import alternatives, evaluation, experiments, redundancy, verification
-from nca.objects import Attestation
+from nca.objects import Primitive, Store
 from nca.planner import Apply, Given, Plan
 from nca.runtime import Invocation, RiskLedger
 
@@ -29,14 +29,14 @@ class Expert:
         return self.answer(*given) if callable(self.answer) else self.answer
 
 
-class Evaluations:
-    """As much of a store as reading evaluations takes."""
-
-    def __init__(self, rows: dict[str, list[bool]]) -> None:
-        self.rows = {name: evaluation(name, BENCH, row, "lab") for name, row in rows.items()}
-
-    def attestations(self, subject: str, kind: str | None = None) -> list[Attestation]:
-        return [self.rows[subject]] if subject in self.rows else []
+def evaluated(experts: list[Any], rows: dict[str, list[bool]]) -> Store:
+    """A store with these experts, which get their references as identities, and how those that have a row did."""
+    store = Store()
+    for expert in experts:
+        expert.identity = store.put(Primitive(expert.manifest, "test:expert", {}))
+        if (row := rows.get(expert.manifest.module_id)) is not None:
+            store.put(evaluation(expert.identity, BENCH, row, "lab"))
+    return store
 
 
 def same(call: Any, *given: Any, **more: Any) -> tuple[Any, Any]:
@@ -58,18 +58,18 @@ def flags(random: Random, count: int, chance: float) -> list[bool]:
 def test_promotions(seed: int) -> None:
     random = Random(seed)
     length = random.choice([0, 1, 12, 40])
-    experts: list[Module] = [Expert(f"e{place}", output=random.choice("bcd")) for place in range(random.randrange(9))]
+    experts: list[Any] = [Expert(f"e{place}", output=random.choice("bcd")) for place in range(random.randrange(9))]
     chances = [random.choice([.3, .9]) for _ in experts]
     rows = {expert.manifest.module_id: flags(random, length + (random.random() < .02), chance)
             for expert, chance in zip(experts, chances, strict=True) if random.random() < .9}
-    found, expected = same(evidence.promote, experts, Evaluations(rows), BENCH, {"lab"}, random.choice([.05, .4, 1e-9]))
+    found, expected = same(evidence.promote, experts, evaluated(experts, rows), BENCH, {"lab"}, random.choice([.05, .4, 1e-9]))
     assert found == expected
 
 
 def test_the_first_of_equal_challengers_is_promoted() -> None:
-    experts: list[Module] = [Expert(f"e{place}") for place in range(4)]
+    experts: list[Any] = [Expert(f"e{place}") for place in range(4)]
     rows = {"e0": [False] * 12, "e1": [False] * 12, "e2": [True] * 12, "e3": [True] * 12}
-    library, made = evidence.promote(experts, Evaluations(rows), BENCH, {"lab"})
+    library, made = evidence.promote(experts, evaluated(experts, rows), BENCH, {"lab"})
     assert library == [experts[2], experts[1], experts[0], experts[3]]
     assert [(one.challenger, one.wins, one.losses, one.level) for one in made] == [(experts[2], 12, 0, .05 / 3)]
 

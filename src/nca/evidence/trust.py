@@ -42,6 +42,15 @@ def verified(attestation: Attestation) -> bool:
         return False
 
 
+def signs(scheme: bytes, key: bytes, message: bytes, signature: bytes) -> bool:
+    """Whether a registered scheme says that ``signature`` signs ``message`` under ``key``."""
+    verify = _SCHEMES.get(scheme.decode("utf-8", "replace"))
+    try:
+        return verify is not None and bool(verify(key, message, signature))
+    except ValueError:
+        return False
+
+
 class Trust:
     """The issuers whose verified attestations a deployment accepts."""
 
