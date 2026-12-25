@@ -95,12 +95,12 @@ module PythonModels:
             try listed(caller, world, said) if caller.noisy else [try certain(caller, world, said)]
 
 handler static SteppingInPython(caller: ModelCaller) for PossibleSteps:
-    def steps(state: i64, action: i64) -> darray[PossibleStep] error[ModelError]:
+    def steps(state: i64, action: i64) -> darray[PossibleStep] error[ContingentError]:
         catch PythonModels::steps(caller, state, action):
             steps: steps
             error reason:
-                raise ModelError.Model if reason == NumberingError.Malformed
-                raise ModelError.Stopped
+                raise ContingentError.Model if reason == NumberingError.Malformed
+                raise ContingentError.Stopped
 
 module PythonPlans:
     private:

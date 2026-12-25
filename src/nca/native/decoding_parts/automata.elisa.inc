@@ -240,9 +240,9 @@ module Automata:
         # infinity where it accepts no such sequence, and not a number where a sum loses precision.
         def log_weight(automaton: Automaton, selected: view[i64]) -> f64 can[Memory.Allocate, Abort.Panic]:
             state, total =
-                columns: SymbolColumns = Columns::prepared(automaton.alphabet, selected.len)
+                columns: SymbolColumns = SelectionColumns::prepared(automaton.alphabet, selected.len)
                 for symbol in selected |state: i64 = automaton.start, total: f64 = 0.0| -> (state, total):
-                    edge: i64 = state * automaton.alphabet.len.i64() + Columns::column(&columns, symbol)
+                    edge: i64 = state * automaton.alphabet.len.i64() + SelectionColumns::column(&columns, symbol)
                     return UNREACHABLE if edge < state * automaton.alphabet.len.i64() or automaton.transitions[edge] < 0 or automaton.weights[edge] == UNREACHABLE
                     state <- automaton.transitions[edge]
                     # What is not a number stays so through every sum.

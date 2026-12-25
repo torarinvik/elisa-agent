@@ -1,0 +1,129 @@
+"""
+How far to look ahead in each context, learned over calls (THEORY §89.5). Looking deeper costs search, and acting on a
+shallower look may choose worse. At times the deepest look is made, which tells what the choice of each other depth would have
+lost. Otherwise the depth whose loss and cost together are least is looked to.
+
+    learned: LearnedDepths = try LearningDepths::opened(depths[:], costs[:], DepthRule{})
+    depth: i64 = try LearningDepths::chosen(&learned, context)
+    if depth == depths[depths.len - 1]:
+        try LearningDepths::judged(&learned, context, best, values[:])
+
+Contexts are numbers of the program's from 0 on, a new one at most one past those met. `adaptive_plans.elisa` does all of this
+for plans in a model of the program's, and `LearnedDepthImages` keeps what was learned as bytes.
+"""
+include "./depth_types.elisa"
+include "../internal/branching.elisa"
+
+# A context's row has the loss learned for each depth, or -1.
+struct LearnedDepths:
+    memory: owned region
+    depths: darray[i64] @memory
+    costs: darray[f64] @memory
+    rule: DepthRule
+    visits: mutable darray[i64] @memory
+    losses: mutable darray[f64] @memory
+
+struct DepthRecord:
+    # How many choices were made in a context.
+    made: i64
+    # The loss learned for each depth, or -1 where there is none.
+    losses: darray[f64]
+
+module LearningDepths:
+    private:
+        # Makes room for a context that was not met before.
+        def met(learned: mutable LearnedDepths&, context: i64) -> void error[HorizonError] can[Memory.Allocate]:
+            raise HorizonError.InvalidEpisode if context < 0 or context > learned.visits.count.i64()
+            if context == learned.visits.count.i64():
+                learned.visits.push(0)
+                learned.losses.extend([-1.0 for _ in learned.depths])
+
+        def model(depths: view[i64], costs: view[f64], rule: DepthRule) -> void error[HorizonError] can[Memory.Allocate, Abort.Panic]:
+            visits: i64[1] = [0]
+            losses: darray[f64] = [-1.0 for _ in depths]
+            try AdaptiveHorizon::validate_model(depths, costs, rule.rate, rule.settle, rule.check, visits[:], losses[:])
+
+    public:
+        # Makes sure that a choice can be counted in a context, which is made room for.
+        def expected(learned: mutable LearnedDepths&, context: i64) -> void error[HorizonError] can[Memory.Allocate, Abort.Panic]:
+            try met(learned, context)
+            raise HorizonError.CounterExhausted if learned.visits[context] == 9223372036854775807
+
+        # Depths come in ascending order, each with what looking to it costs.
+        def opened(depths: view[i64], costs: view[f64], rule: DepthRule) -> LearnedDepths error[HorizonError] can[Memory.Allocate, Abort.Panic]:
+            try model(depths, costs, rule)
+            region memory(4096)
+            LearnedDepths{memory: move memory, depths: depths.clone(), costs: costs.clone(), rule: rule, visits: [], losses: []}
+
+        # Takes over what was learned of a context before.
+        def resumed(learned: mutable LearnedDepths&, context: i64, visits: i64, losses: view[f64]) -> void error[HorizonError] can[Memory.Allocate, Abort.Panic]:
+            raise HorizonError.InvalidModel if losses.len != learned.depths.count or visits < 0 or (any loss in losses where not ((loss >= 0.0 and loss - loss == 0.0) or loss == -1.0))
+            try met(learned, context)
+            learned.visits[context] <- visits
+            learned.losses[context.usize() * losses.len:context.usize() * losses.len + losses.len] <- losses
+
+        # The depth to look to now in a context, which counts as a choice made there.
+        def chosen(learned: mutable LearnedDepths&, context: i64) -> i64 error[HorizonError] can[Memory.Allocate, Abort.Panic]:
+            try expected(learned, context)
+            visits: i64 = learned.visits[context]
+            learned.visits[context] <- visits + 1
+            width: i64 = learned.depths.count.i64()
+            AdaptiveHorizon::choose(learned.depths[:], learned.costs[:], learned.losses[context * width:(context + 1) * width], visits, learned.rule.settle, learned.rule.check)
+
+        # Takes in the best deep value and the deep value of the choice at each depth, negative infinity for none.
+        def judged(learned: mutable LearnedDepths&, context: i64, best: f64, values: view[f64]) -> void error[HorizonError] can[Memory.Allocate, Abort.Panic]:
+            raise HorizonError.InvalidEpisode if values.len != learned.depths.count
+            try AdaptiveHorizon::validate_values(best, values)
+            try met(learned, context)
+            try AdaptiveHorizon::judge(context, best, values, learned.rule.rate, learned.losses[:])
+
+        def state(learned: LearnedDepths&, context: i64) -> DepthRecord error[HorizonError] can[Memory.Allocate, Abort.Panic]:
+            raise HorizonError.InvalidEpisode if context < 0 or context >= learned.visits.count.i64()
+            width: i64 = learned.depths.count.i64()
+            DepthRecord{made: learned.visits[context], losses: learned.losses[context * width:(context + 1) * width].clone()}
+
+"""
+What was learned as bytes, to be kept and opened again.
+"""
+module LearnedDepthImages:
+    private:
+        # "HORIZON" with the format's number.
+        const Format: i64 = 0x014E4F5A49524F48
+
+        def read(image: view[u8]) -> LearnedDepths error[HorizonError, SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            raise SavedLearnerError.Damaged if not LearnerBytes::undamaged(image)
+            try read_whole(LearnerBytes::body(image))
+
+        # What was learned, which fills the bytes to their end.
+        def read_whole(body: view[u8]) -> LearnedDepths error[HorizonError, SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            opened, depths, visits, losses, end =
+                place: mutable usize = 0
+                rule: DepthRule =
+                    head: darray[i64] = try LearnerBytes::numbers_at(body, &place)
+                    rate: darray[f64] = try KeptNumbers::at(body, &place)
+                    raise SavedLearnerError.Damaged if head.count != 3 or rate.count != 1 or head[0] != Format
+                    DepthRule{rate: rate[0], settle: head[1], check: head[2]}
+                depths: darray[i64] = try LearnerBytes::numbers_at(body, &place)
+                costs: darray[f64] = try KeptNumbers::at(body, &place)
+                visits: darray[i64] = try LearnerBytes::numbers_at(body, &place)
+                losses: darray[f64] = try KeptNumbers::at(body, &place)
+                (try LearningDepths::opened(depths[:], costs[:], rule), depths.count, visits, losses, place)
+            raise SavedLearnerError.Damaged if end != body.len or losses.count != visits.count * depths
+            for context, made in visits.enumerate() |learned: LearnedDepths = move opened| -> move learned:
+                try LearningDepths::resumed(&learned, context.i64(), made, losses[context * depths:(context + 1) * depths])
+
+    public:
+        def saved(learned: LearnedDepths&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            depths: mutable darray[u8] =
+                begun: mutable darray[u8] =
+                    head: i64[3] = [Format, learned.rule.settle, learned.rule.check]
+                    rate: f64[1] = [learned.rule.rate]
+                    KeptNumbers::written(LearnerBytes::with_numbers([], head[:]), rate[:])
+                KeptNumbers::written(LearnerBytes::with_numbers(begun, learned.depths[:]), learned.costs[:])
+            LearnerBytes::sealed(KeptNumbers::written(LearnerBytes::with_numbers(depths, learned.visits[:]), learned.losses[:]))
+
+        # What was learned from its bytes, or null where these are none or have changed.
+        def opened(image: view[u8]) -> LearnedDepths? can[Memory.Allocate, Abort.Panic]:
+            catch read(image):
+                learned: move learned
+                error _: null

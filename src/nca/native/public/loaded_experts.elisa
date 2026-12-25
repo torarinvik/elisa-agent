@@ -39,7 +39,7 @@ error LoadingError:
 struct LoadedExperts:
     memory: owned region
     state: mutable HeldExperts @memory
-    described: mutable DescribedExperts @memory
+    described: mutable KnownExperts @memory
 
 module ExpertLoads:
     public:

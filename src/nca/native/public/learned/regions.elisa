@@ -182,7 +182,7 @@ module LearnedRegions:
             can RoutingCaller with GivenSignals(given, &heard):
                 can IntervalCaller with NobodyMeasures():
                     can RegionCaller with LearnedByProgram(regions):
-                        catch Routing::offered(given.cases, given.measured.len.i64() / given.cases, limits):
+                        catch RegionRouting::offered(given.cases, given.measured.len.i64() / given.cases, limits):
                             made: return made
                             error reason: raise get heard.failure else told(reason, regions)
 

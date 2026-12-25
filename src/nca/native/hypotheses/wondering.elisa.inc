@@ -8,18 +8,18 @@ module WonderingSteps:
     private:
         # Takes in what a test showed. False where it showed another outcome before, which stays.
         def shown(book: mutable HypothesisBook&, test: i64, outcome: i64) -> bool error[ThinkingError] can[Memory.Allocate, Abort.Panic]:
-            catch Hypotheses::show(book, test, outcome):
+            catch KeptHypotheses::show(book, test, outcome):
                 kept: kept == outcome
                 error _: raise ThinkingError.Rule
 
         def refuse(book: mutable HypothesisBook&, state: mutable WonderingState&, test: i64) -> void error[ThinkingError] can[Memory.Allocate, Abort.Panic]:
-            catch Hypotheses::refuse(book, test):
+            catch KeptHypotheses::refuse(book, test):
                 _: state.refused.push(test)
                 error _: raise ThinkingError.Rule
 
         # A thing that shows another outcome than before is not what it was, and asking it again tells nothing.
         def take_outcome(book: mutable HypothesisBook&, state: mutable WonderingState&, test: i64, outcome: i64) -> void error[ThinkingError] can[Wonders, Memory.Allocate, Abort.Panic]:
-            if Hypotheses::shown_outcome(book, test) < 0:
+            if KeptHypotheses::shown_outcome(book, test) < 0:
                 try Wonders.keep(test, outcome)
             if not (try shown(book, test, outcome)):
                 state.changed.push(test)
@@ -36,26 +36,26 @@ module WonderingSteps:
                 TestAnswer.Showed(outcome): try take_outcome(book, state, test, outcome)
 
         def denied(book: HypothesisBook&, rule: ProposedRule&) -> bool error[ThinkingError] can[Abort.Panic]:
-            catch Hypotheses::denied(book, rule.tests[:], rule.outcomes[:]):
+            catch KeptHypotheses::denied(book, rule.tests[:], rule.outcomes[:]):
                 denied: denied
                 error _: raise ThinkingError.Rule
 
         def take_rule(book: mutable HypothesisBook&, rule: ProposedRule&) -> void error[ThinkingError] can[Memory.Allocate, Abort.Panic]:
-            catch Hypotheses::propose(book, rule.tests[:], rule.outcomes[:]):
+            catch KeptHypotheses::propose(book, rule.tests[:], rule.outcomes[:]):
                 _: return
                 error _: raise ThinkingError.Rule
 
         # Has rules proposed where none is open.
         def take_proposals(book: mutable HypothesisBook&) -> void error[ThinkingError] can[Wonders, Memory.Allocate, Abort.Panic]:
-            return if Hypotheses::open_rules(book).count > 0
+            return if KeptHypotheses::open_rules(book).count > 0
             for place, rule in (try Wonders.proposals(book.tests[:], book.outcomes[:])).enumerate() |book|:
                 continue if (try denied(book, &rule)) or not (try Wonders.accept(place))
                 try take_rule(book, &rule)
 
         # The outcomes that the open rules foretell for a test, each with the share of them that do.
         def foretold(book: HypothesisBook&, test: i64) -> darray[Supposed] can[Memory.Allocate, Abort.Panic]:
-            told: darray[i64] = Hypotheses::foretell(book, test)
-            [Supposed{hypothesis: Hypothesis.Answer(told[2 * place]), chance: share} for place, share in Hypotheses::shares(told[:]).enumerate()]
+            told: darray[i64] = KeptHypotheses::foretell(book, test)
+            [Supposed{hypothesis: Hypothesis.Answer(told[2 * place]), chance: share} for place, share in KeptHypotheses::shares(told[:]).enumerate()]
 
         def refusal(reason: TestingError) -> ThinkingError:
             match reason:
@@ -66,7 +66,7 @@ module WonderingSteps:
         # The test worth more than an answer now, or null.
         def worth_making(book: HypothesisBook&, wanted: i64, now: f64) -> i64? error[ThinkingError] can[Wonders, TestPricing, OfferWeighing, Memory.Allocate, Abort.Panic]:
             tests: darray[i64] = try Wonders.tests()
-            catch Testing::chosen(book, wanted, tests[:], now):
+            catch HypothesisTesting::chosen(book, wanted, tests[:], now):
                 place: tests[place] if place >= 0 else null
                 error reason: raise refusal(reason)
 
@@ -90,7 +90,7 @@ module WonderingSteps:
             try take_answer(book, state)
             wanted: i64 = get (try Wonders.wanted()) else return Thinking::silent()
             _ =
-                outcome: i64 = Hypotheses::shown_outcome(book, wanted)
+                outcome: i64 = KeptHypotheses::shown_outcome(book, wanted)
                 return Opinion{supposed: [Supposed{hypothesis: Hypothesis.Answer(outcome), chance: 1.0}]} if outcome >= 0
             try take_proposals(book)
             supposed: mutable darray[Supposed] = foretold(book, wanted)

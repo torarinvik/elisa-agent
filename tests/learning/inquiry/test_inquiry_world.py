@@ -1,51 +1,12 @@
 import os
 import subprocess
-from collections.abc import Sequence
 from pathlib import Path
-from random import Random
 
 import pytest
+from inquiry_world import SplitMixGuesses, read, world_good, world_reading
 
 from nca import native
 from nca.learning.inquiry import Inquiry, World
-
-Situation = tuple[int, ...]
-
-
-def read(situation: Situation, probe: int) -> int:
-    return situation[probe]
-
-
-MASK = (1 << 64) - 1
-
-
-def mixed(state: int) -> int:
-    """SplitMix64's finaliser, as the native learner and tests/learning/inquiry/inquiry_world.elisa compute it."""
-    state = (state + 0x9E3779B97F4A7C15) & MASK
-    state = ((state ^ (state >> 30)) * 0xBF58476D1CE4E5B9) & MASK
-    state = ((state ^ (state >> 27)) * 0x94D049BB133111EB) & MASK
-    return state ^ (state >> 31)
-
-
-def world_reading(step: int, offer: int, probe: int) -> int:
-    return mixed((step * 1000003 + offer * 101 + probe) & MASK) % 4
-
-
-def world_good(step: int, offer: int) -> bool:
-    return world_reading(step, offer, 1) < 2 or (offer == 2 and world_reading(step, offer, 3) == world_reading(step, offer, 4))
-
-
-class SplitMixGuesses(Random):
-    """Guesses drawn as the native learner draws them."""
-
-    def __init__(self, seed: int) -> None:
-        super().__init__(seed)
-        self.state = seed
-
-    def choice(self, kept: Sequence[int]) -> int:  # type: ignore[override]
-        self.state = mixed(self.state)
-        return kept[self.state % len(kept)]
-
 
 def test_indexed_inquiry_retains_state_without_python(tmp_path: Path) -> None:
     compiler = os.environ.get("ELISA_STAGE1")

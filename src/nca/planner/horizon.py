@@ -111,9 +111,9 @@ class _Learned:
         self.told("judged", context, audit.best, _audit_row(audit.choices, self.columns))
 
     def state(self, context: Hashable) -> tuple[int, dict[int, float]]:
-        losses = array("d", bytes(8 * len(self.depths)))
-        made = self.asked("state", self.contexts[context], losses)
-        return made, {depth: loss for depth, loss in zip(self.depths, losses, strict=True) if loss != -1.}
+        number = self.contexts[context]
+        losses = self.asked("losses", number)
+        return self.asked("made", number), {depth: loss for depth, loss in zip(self.depths, losses, strict=True) if loss != -1.}
 
 
 def _depth_row(numbers: Mapping[int, float], columns: Mapping[int, int], missing: float) -> array[float]:

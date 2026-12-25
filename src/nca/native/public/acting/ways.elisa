@@ -1,25 +1,41 @@
 """
-Ways to a goal over the caller's predictions (THEORY §89.4): the shortest one, and one in legs through waypoints. States
-and actions are the caller's numbers from 0 on, and one number stands for all states that are the same.
+Ways to a goal over the program's predictions (THEORY §89.4): the shortest one, and one in legs through waypoints. States
+and actions are numbers of the program's from 0 on, and one number stands for all states that are the same.
+
+    can Predictions with Maze():
+        way: FoundWay? = try Ways::shortest(start, 4, WayLimits{})
+
+`followed_ways.elisa` keeps a way while it holds, and finds out which states make good waypoints.
 """
-include "../planner/rows.elisa.inc"
+include "../internal/planning/acting.elisa"
 
 error WayError:
-    # A number is out of range, or an answer is none of those allowed.
+    # A number is out of range.
     Malformed
-    # The caller could not go on.
+    # The program could not go on.
     Stopped
     # A further prediction would exceed the calls allowed.
     CallsSpent
     # A further state would exceed the states kept.
     StatesSpent
 
-effect WayCaller:
-    # Predicts where an action leads. Writes the state and answers Goes, or answers Arrives where that is the goal,
-    # Unknown where the prediction says nothing, and a number below 0 to end the search.
-    def predicted(state: i64, act: i64, leads: mutable view[i64]) -> i64
+# Where an action leads.
+enum Prediction:
+    Goes(state: i64)
+    # To the goal.
+    Arrives
+    # The program can't tell.
+    Unknown
 
-# A state reached, by an action from an earlier place of the tree, so many steps into its leg.
+effect Predictions:
+    def predicted(state: i64, act: i64) -> Prediction error[WayError]
+
+struct WayLimits:
+    # How many predictions a search may ask for, and how many states it may keep.
+    calls: i64 = 4611686018427387904
+    states: i64 = 4611686018427387904
+
+# A state reached, by an action from an earlier place of the tree, so many steps into its leg. The goal has no number.
 struct WayPlace:
     state: i64
     previous: i64
@@ -35,8 +51,7 @@ struct WayFront:
 
 struct WaySearch:
     actions: i64
-    most_calls: i64
-    most_states: i64
+    limits: WayLimits
     calls: mutable i64
     turns: mutable i64
     places: mutable darray[WayPlace]
@@ -50,18 +65,14 @@ struct WaySearch:
 
 # The actions of a way, each with the state it is taken from.
 struct FoundWay:
-    found: bool
     states: mutable darray[i64]
     acts: mutable darray[i64]
 
 module Ways:
-    public:
-        const Goes: i64 = 0
-        const Unknown: i64 = 1
-        const Arrives: i64 = 2
-        const Most: i64 = 4611686018427387904
-
     private:
+        const Most: i64 = 4611686018427387904
+        const Goal: i64 = -1
+
         def before(one: WayFront, other: WayFront) -> bool:
             return one.reach < other.reach if one.reach != other.reach
             return one.left < other.left if one.left != other.left
@@ -96,41 +107,43 @@ module Ways:
                 swap(search, slot, below)
                 slot <- below
 
-        def opened(initial: i64, actions: i64, reach: i64, most_calls: i64, most_states: i64) -> WaySearch error[WayError] can[Memory.Allocate]:
-            raise WayError.Malformed if initial < 0 or actions < 0 or most_calls < 0 or most_states < 1
-            WaySearch{actions: actions, most_calls: most_calls, most_states: most_states, calls: 0, turns: 1, places: [WayPlace{state: initial, previous: -1, act: -1, steps: 0}], fronts: [WayFront{reach: reach, left: -1.0 / 0.0, turn: 0, place: 0}], seen: NumberMaps::empty(), waypoints: NumberMaps::empty(), met: [], cut: false}
+        def opened(initial: i64, actions: i64, reach: i64, limits: WayLimits) -> WaySearch error[WayError] can[Memory.Allocate]:
+            raise WayError.Malformed if initial < 0 or actions < 0 or limits.calls < 0 or limits.states < 1
+            WaySearch{actions: actions, limits: limits, calls: 0, turns: 1, places: [WayPlace{state: initial, previous: -1, act: -1, steps: 0}], fronts: [WayFront{reach: reach, left: -1.0 / 0.0, turn: 0, place: 0}], seen: NumberMaps::empty(), waypoints: NumberMaps::empty(), met: [], cut: false}
 
-        # What the caller predicts: a state, or Unknown and Arrives as numbers below 0.
-        def told(search: mutable WaySearch&, state: i64, act: i64) -> i64 error[WayError] can[WayCaller, Abort.Panic]:
-            raise WayError.CallsSpent if search.calls >= search.most_calls
+        def told(search: mutable WaySearch&, state: i64, act: i64) -> Prediction error[WayError] can[Predictions, Abort.Panic]:
+            raise WayError.CallsSpent if search.calls >= search.limits.calls
             search.calls <- search.calls + 1
-            leads: mutable i64[1] = [-1]
-            answer: i64 = WayCaller.predicted(state, act, leads[:])
-            raise WayError.Stopped if answer < 0
-            raise WayError.Malformed if answer > Arrives or (answer == Goes and leads[0] < 0)
-            leads[0] if answer == Goes else -answer
+            try Predictions.predicted(state, act)
 
         # Takes an action from a place. Gives the last place of a way to the goal, or -1.
-        def attempt(search: mutable WaySearch&, place: i64, steps: i64, act: i64) -> i64 error[WayError] can[WayCaller, Memory.Allocate, Abort.Panic]:
-            state: i64 = try told(search, search.places[place].state, act)
-            return -1 if state == -Unknown or (state >= 0 and NumberMaps::holds(&search.seen, state))
+        def attempt(search: mutable WaySearch&, place: i64, steps: i64, act: i64) -> i64 error[WayError] can[Predictions, Memory.Allocate, Abort.Panic]:
+            state: i64 = |search|
+                lead: Prediction = try told(search, search.places[place].state, act)
+                match lead:
+                    Prediction.Goes(state):
+                        raise WayError.Malformed if state < 0
+                        return -1 if NumberMaps::holds(&search.seen, state)
+                        state
+                    Prediction.Arrives: Goal
+                    Prediction.Unknown: return -1
             try entered(search, WayPlace{state: state, previous: place, act: act, steps: steps + 1})
 
         def entered(search: mutable WaySearch&, place: WayPlace) -> i64 error[WayError] can[Memory.Allocate, Abort.Panic]:
             search.places.push(place)
-            return search.places.count.i64() - 1 if place.state == -Arrives
-            raise WayError.StatesSpent if search.seen.used.i64() >= search.most_states
+            return search.places.count.i64() - 1 if place.state == Goal
+            raise WayError.StatesSpent if search.seen.used.i64() >= search.limits.states
             NumberMaps::put(&search.seen, place.state, 1)
             search.met.push(search.places.count.i64() - 1) if NumberMaps::found(&search.waypoints, place.state, -1) >= 0
             -1
 
-        def attempts(search: mutable WaySearch&, place: i64, steps: i64) -> i64 error[WayError] can[WayCaller, Memory.Allocate, Abort.Panic]:
+        def attempts(search: mutable WaySearch&, place: i64, steps: i64) -> i64 error[WayError] can[Predictions, Memory.Allocate, Abort.Panic]:
             for act in 0..<search.actions |search, last: i64 = -1| -> last:
                 last <- try attempt(search, place, steps, act)
                 break if last >= 0
 
         # Searches a leg of at most `reach` steps breadth first. Gives the last place of a way to the goal, or -1.
-        def leg(search: mutable WaySearch&, start: i64, reach: i64) -> i64 error[WayError] can[WayCaller, Memory.Allocate, Abort.Panic]:
+        def leg(search: mutable WaySearch&, start: i64, reach: i64) -> i64 error[WayError] can[Predictions, Memory.Allocate, Abort.Panic]:
             search.met.resize(0)
             search.cut <- false
             NumberMaps::clear(&search.seen)
@@ -151,7 +164,7 @@ module Ways:
                 while place > 0 |places: darray[i64] = [], place: i64 = last| -> places:
                     places.push(place)
                     place <- search.places[place].previous
-            for back in 1..=backwards.count |way: FoundWay = FoundWay{found: true, states: [], acts: []}| -> way:
+            for back in 1..=backwards.count |way: FoundWay = FoundWay{states: [], acts: []}| -> way:
                 place: WayPlace = search.places[backwards[backwards.count - back]]
                 way.states.push(search.places[place.previous].state)
                 way.acts.push(place.act)
@@ -165,27 +178,28 @@ module Ways:
                 push(search, reach, estimates[NumberMaps::found(&search.waypoints, search.places[met].state, -1)], met)
                 NumberMaps::put(&search.waypoints, search.places[met].state, -1)
 
-        def searched(search: mutable WaySearch&, reach: i64, estimates: view[f64]) -> FoundWay error[WayError] can[WayCaller, Memory.Allocate, Abort.Panic]:
+        def searched(search: mutable WaySearch&, reach: i64, estimates: view[f64]) -> FoundWay? error[WayError] can[Predictions, Memory.Allocate, Abort.Panic]:
             while search.fronts.count > 0 |search|:
                 front: WayFront = pop(search)
                 _ = |search|
                     last: i64 = try leg(search, front.place, front.reach)
                     return way_to(search, last) if last >= 0
                 go_on(search, front, reach, estimates)
-            FoundWay{found: false, states: [], acts: []}
+            null
 
     public:
         # The shortest way from a state that is not the goal, if the predictions have one.
-        def shortest(initial: i64, actions: i64, most_calls: i64, most_states: i64) -> FoundWay error[WayError] can[WayCaller, Memory.Allocate, Abort.Panic]:
-            search: mutable WaySearch = try opened(initial, actions, Most, most_calls, most_states)
+        def shortest(initial: i64, actions: i64, limits: WayLimits) -> FoundWay? error[WayError] can[Predictions, Memory.Allocate, Abort.Panic]:
+            search: mutable WaySearch = try opened(initial, actions, Most, limits)
             last: i64 = try leg(&search, 0, Most)
-            way_to(&search, last) if last >= 0 else FoundWay{found: false, states: [], acts: []}
+            return null if last < 0
+            way_to(&search, last)
 
         # A way in legs of at most `reach` steps, each to a waypoint or the goal, from the waypoint reached that is thought
         # to have the fewest steps left first. After all shorter searches a leg cut short is searched twice as far.
-        def through(initial: i64, actions: i64, waypoints: view[i64], estimates: view[f64], reach: i64, most_calls: i64) -> FoundWay error[WayError] can[WayCaller, Memory.Allocate, Abort.Panic]:
+        def through(initial: i64, actions: i64, waypoints: view[i64], estimates: view[f64], reach: i64, limits: WayLimits) -> FoundWay? error[WayError] can[Predictions, Memory.Allocate, Abort.Panic]:
             raise WayError.Malformed if reach < 1 or waypoints.len != estimates.len or any waypoint in waypoints where waypoint < 0
-            search: mutable WaySearch = try opened(initial, actions, reach, most_calls, Most)
+            search: mutable WaySearch = try opened(initial, actions, reach, limits)
             for place, waypoint in waypoints.enumerate() |search|:
                 NumberMaps::put(&search.waypoints, waypoint, place.i64() if waypoint != initial else -1)
             try searched(&search, reach, estimates)

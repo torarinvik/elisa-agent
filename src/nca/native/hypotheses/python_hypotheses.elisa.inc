@@ -169,7 +169,7 @@ module PythonHypotheses:
             outcomes: darray[i64] =
                 [try numbered(caller, KeepingHeld.Outcomes, pair.second) for pair in pairs]
             _ = |book|
-                catch Hypotheses::propose(book, tests[:], outcomes[:]):
+                catch KeptHypotheses::propose(book, tests[:], outcomes[:]):
                     rule: rule
                     error _: raise NumberingError.Malformed
             _ = try numbered(caller, KeepingHeld.Names, name)
@@ -177,7 +177,7 @@ module PythonHypotheses:
         def take_shown(book: mutable HypothesisBook&, caller: py::Object, test: py::Object, outcome: py::Object) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
             _ = |book|
                 test_number: i64 = try numbered(caller, KeepingHeld.Tests, test)
-                catch Hypotheses::show(book, test_number, (try numbered(caller, KeepingHeld.Outcomes, outcome))):
+                catch KeptHypotheses::show(book, test_number, (try numbered(caller, KeepingHeld.Outcomes, outcome))):
                     kept: kept
                     error _: raise NumberingError.Malformed
 
@@ -189,14 +189,14 @@ module PythonHypotheses:
             tests: darray[i64] = try known(caller, KeepingHeld.Tests, pairs)
             outcomes: darray[i64] = try known(caller, KeepingHeld.Outcomes, pairs)
             return false if any test in tests where test < 0
-            catch Hypotheses::same(book, rule, tests[:], outcomes[:]):
+            catch KeptHypotheses::same(book, rule, tests[:], outcomes[:]):
                 same: same
                 error _: raise NumberingError.Malformed
 
         def is_denied(book: HypothesisBook&, caller: py::Object, pairs: view[PythonPair]) -> bool error[NumberingError] can[Memory.Allocate, Abort.Panic]:
             tests: darray[i64] = try known(caller, KeepingHeld.Tests, pairs)
             outcomes: darray[i64] = try known(caller, KeepingHeld.Outcomes, pairs)
-            catch Hypotheses::denied(book, tests[:], outcomes[:]):
+            catch KeptHypotheses::denied(book, tests[:], outcomes[:]):
                 denied: denied
                 error _: raise NumberingError.Malformed
 
@@ -323,7 +323,7 @@ module PythonHypotheses:
         # Keeps what a test showed: 1, or 0 where that was kept before, or -1 where another outcome was.
         def show(book: mutable HypothesisBook&, caller: py::Object, test: py::Object, outcome: py::Object) -> i64 error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             _ =
-                before: i64 = Hypotheses::shown_outcome(book, (try test_number(caller, test)))
+                before: i64 = KeptHypotheses::shown_outcome(book, (try test_number(caller, test)))
                 return (0 if (try number(caller, KeepingHeld.Outcomes, outcome)) == before else -1) if before >= 0
             entry: darray[u8] = try shown_entry(caller, test, outcome)
             try keep(book, caller, entry[:])
@@ -367,8 +367,8 @@ module PythonHypotheses:
 
         # Adds the outcomes that open rules foretell for a test to a dictionary, each with its share of these rules.
         def foretold(book: HypothesisBook&, caller: py::Object, test: py::Object, shares: py::Object) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
-            told: darray[i64] = Hypotheses::foretell(book, (try test_number(caller, test)))
-            for place, share in Hypotheses::shares(told[:]).enumerate():
+            told: darray[i64] = KeptHypotheses::foretell(book, (try test_number(caller, test)))
+            for place, share in KeptHypotheses::shares(told[:]).enumerate():
                 number: py::Object = get PyFloat_FromDouble(share) else raise NumberingError.Raised
                 defer block:
                     Py_DecRef(number)
@@ -423,7 +423,7 @@ module PythonHypotheses:
 
         # Leaves a test out of those worth making.
         def refuse_test(book: mutable HypothesisBook&, caller: py::Object, test: py::Object) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
-            catch Hypotheses::refuse(book, (try numbered(caller, KeepingHeld.Tests, test))):
+            catch KeptHypotheses::refuse(book, (try numbered(caller, KeepingHeld.Tests, test))):
                 _: return
                 error _: raise NumberingError.Malformed
 

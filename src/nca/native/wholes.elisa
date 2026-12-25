@@ -7,7 +7,7 @@ def weighed(asked: PythonParts, whole: py::Object) -> AgainstWhole error[PartErr
         catch PythonWholes::lay_alone(asked, whole):
             count: count
             error reason: raise refusal(reason)
-    can PartLearners with AskedParts(asked):
+    can JudgedParts with AskedParts(asked):
         return try Wholes::weighed(0, count)
 
 # How many parts of a whole are judged bad, and how far the votes against all of them outweigh those for them.
@@ -42,14 +42,14 @@ def laid(asked: PythonParts, wholes: py::Object, numbers: py::Object) -> (names:
 def correct(caller: py::Object, wholes: py::Object, action: py::Object, parts: py::Object, numbers: py::Object) -> void error[PartError] can[Memory.Allocate, Abort.Panic]:
     asked: PythonParts = PythonParts{caller: caller, action: action, parts: parts}
     names, ends = try laid(asked, wholes, numbers)
-    can PartLearners with AskedParts(asked):
+    can JudgedParts with AskedParts(asked):
         try Wholes::correct(LaidWholes{names: names[:], ends: ends[:]})
 
 def study(caller: py::Object, wholes: py::Object, right: i64, action: py::Object, parts: py::Object, numbers: py::Object) -> void error[PartError] can[Memory.Allocate, Abort.Panic]:
     raise PartError.Malformed if right < 0
     asked: PythonParts = PythonParts{caller: caller, action: action, parts: parts}
     names, ends = try laid(asked, wholes, numbers)
-    can PartLearners with AskedParts(asked):
+    can JudgedParts with AskedParts(asked):
         try Wholes::study(LaidWholes{names: names[:], ends: ends[:]}, right.usize())
 
 def hear(choosers: py::Object, pair: py::Object, held: py::Object) -> void error[PartError]:

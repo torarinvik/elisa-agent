@@ -75,7 +75,7 @@ module Corrections:
         # Terms over arities 0, 1 and 2 are weighed by their counter, position by position. Other arities are weighed whole.
         def counted(state: TermCorrection&) -> darray[PartitionCursor] can[Memory.Allocate, Abort.Panic]:
             shape: OwnedAutomaton = PriorShapes::counter(length_of(state))
-            return [] if not Readings::equal(shape.alphabet[:], state.order[:])
+            return [] if not TermReadings::equal(shape.alphabet[:], state.order[:])
             kept_sums(PriorShapes::automaton(&shape), length_of(state))
 
         def kept_sums(automaton: Automaton, length: i64) -> darray[PartitionCursor] can[Memory.Allocate, Abort.Panic]:
@@ -137,7 +137,7 @@ module Corrections:
         # How unsure each position's arity is, or empty where nothing has weight.
         def doubts(rows: ReadRows, automaton: Automaton?, arities: view[i64]) -> darray[f64] error[DecodingError] can[Memory.Allocate, Abort.Panic]:
             found: Decoding = get (try decoded(rows, automaton)) else return []
-            [doubt(found.marginals[k * rows.alphabet.len + Readings::place_in(rows.alphabet, arity).usize()]) for k, arity in arities.enumerate()]
+            [doubt(found.marginals[k * rows.alphabet.len + TermReadings::place_in(rows.alphabet, arity).usize()]) for k, arity in arities.enumerate()]
 
         def doubt(share: f64) -> f64:
             1.0 - share if share < 1.0 else 0.0
@@ -168,9 +168,9 @@ module Corrections:
     public:
         # ORDER holds the distinct arities. An automaton must be over them, and excludes a band.
         def opened(order: view[i64], slack: f64, automata: darray[OwnedAutomaton]) -> TermCorrection error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            raise DecodingError.Malformed if order.len == 0 or not Columns::distinct(order) or any arity in order where arity < 0
+            raise DecodingError.Malformed if order.len == 0 or not SelectionColumns::distinct(order) or any arity in order where arity < 0
             raise DecodingError.Malformed if not (slack >= 0.0 and slack < 1.0)
-            raise DecodingError.Malformed if automata.count > 0 and (slack > 0.0 or not Readings::equal(automata[0].alphabet[:], order))
+            raise DecodingError.Malformed if automata.count > 0 and (slack > 0.0 or not TermReadings::equal(automata[0].alphabet[:], order))
             TermCorrection{order: order.clone(), slack: slack, automata: automata, given: [], rows: [], bands: [], partitions: [], priorities: [], steps: 0}
 
         # The chance that ARITIES are wrong when position k weighs each arity as row k says, in log weights, and each
@@ -178,7 +178,7 @@ module Corrections:
         def account(state: mutable TermCorrection&, given: view[f64], arities: view[i64], shares: mutable view[f64]) -> f64? error[DecodingError] can[Memory.Allocate, Abort.Panic]:
             raise DecodingError.Shape if arities.len == 0 or shares.len != arities.len or given.len != arities.len * state.order.count
             raise DecodingError.Malformed if not LogWeights::valid(given)
-            raise DecodingError.Rejected if any arity in arities where Readings::place_in(state.order[:], arity) < 0
+            raise DecodingError.Rejected if any arity in arities where TermReadings::place_in(state.order[:], arity) < 0
             risk: f64 = |state|
                 attended: f64? = catch (renewed(state, given, arities)):
                     found: found

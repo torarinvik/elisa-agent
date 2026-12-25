@@ -85,7 +85,7 @@ module Taking:
             Votes::tally(&learner.beliefs, &learner.names, learner.rule.parted)
 
         # Whether a place's rows alone write right as many of the cases held there as the first guess does.
-        def stands(learner: CreditLearner&, taking: mutable TakingState&, offered: OfferedCredit&, cases: CaseTable&, at: usize) -> bool can[Memory.Allocate, Abort.Panic]:
+        def stands(learner: CreditLearner&, taking: mutable TakingState&, offered: OfferedCredit&, cases: WrittenCases&, at: usize) -> bool can[Memory.Allocate, Abort.Panic]:
             Credits::clear(&taking.alone.given)
             Credits::add_count(&taking.alone.given, offered.places[at], offered.counts[at])
             while row >= 0 |taking, row: i64 = Chains::start(&taking.rows, offered.places[at])|:
@@ -94,7 +94,7 @@ module Taking:
             Votes::tally(&taking.alone, &learner.names, learner.rule.parted)
             held, more =
                 for case, home in learner.cases.places.enumerate() |taking, held: i64 = 0, more: i64 = 0| -> (held, more):
-                    continue if not Places::within(&learner.names, home, offered.places[at])
+                    continue if not TablePlaces::within(&learner.names, home, offered.places[at])
                     held <- held + 1
                     alone: bool = Writing::right(&taking.written, &taking.alone, &learner.names, &learner.rule, cases, case.i64(), home)
                     more <- more + (1 if alone else 0) - (1 if taking.guessed[case] else 0)
@@ -102,19 +102,19 @@ module Taking:
             return true if more >= 0
             taking.failed <- taking.failed + 1
             for case, home in learner.cases.places.enumerate() |taking|:
-                continue if not taking.guessed[case] or taking.broken[case] or not Places::within(&learner.names, home, offered.places[at])
+                continue if not taking.guessed[case] or taking.broken[case] or not TablePlaces::within(&learner.names, home, offered.places[at])
                 taking.broken[case] <- not Writing::right(&taking.written, &taking.alone, &learner.names, &learner.rule, cases, case.i64(), home)
             false
 
         # Which cases are written right once a place's rows were given.
-        def right_now(learner: CreditLearner&, taking: mutable TakingState&, cases: CaseTable&, place: i64) -> darray[bool] can[Memory.Allocate, Abort.Panic]:
+        def right_now(learner: CreditLearner&, taking: mutable TakingState&, cases: WrittenCases&, place: i64) -> darray[bool] can[Memory.Allocate, Abort.Panic]:
             # Where neither votes nor parts carry credit elsewhere, only the cases at the place change.
             everywhere: bool = learner.beliefs.voting or learner.rule.parted
             for case, home in learner.cases.places.enumerate() |taking, right: darray[bool] = []| -> right:
-                right.push(Writing::right(&taking.written, &learner.beliefs, &learner.names, &learner.rule, cases, case.i64(), home) if everywhere or Places::within(&learner.names, home, place) else taking.right[case])
+                right.push(Writing::right(&taking.written, &learner.beliefs, &learner.names, &learner.rule, cases, case.i64(), home) if everywhere or TablePlaces::within(&learner.names, home, place) else taking.right[case])
 
         # Whether every case that was written right still is, and then keeps which are now.
-        def try_right(learner: CreditLearner&, taking: mutable TakingState&, cases: CaseTable&, place: i64) -> bool can[Memory.Allocate, Abort.Panic]:
+        def try_right(learner: CreditLearner&, taking: mutable TakingState&, cases: WrittenCases&, place: i64) -> bool can[Memory.Allocate, Abort.Panic]:
             _ = |taking|
                 right: darray[bool] = right_now(learner, taking, cases, place)
                 return false if any case in 0..<right.count where taking.right[case] and not right[case]
@@ -122,7 +122,7 @@ module Taking:
             true
 
         # Takes the rows of a place unless a case written right is then written wrong.
-        def try_place(learner: mutable CreditLearner&, taking: mutable TakingState&, offered: OfferedCredit&, cases: CaseTable&, at: usize) -> bool can[Memory.Allocate, Abort.Panic]:
+        def try_place(learner: mutable CreditLearner&, taking: mutable TakingState&, offered: OfferedCredit&, cases: WrittenCases&, at: usize) -> bool can[Memory.Allocate, Abort.Panic]:
             return false if not stands(learner, taking, offered, cases, at)
             _ = |learner, taking|
                 mark: CreditMark = marked(learner, &taking.journal)
@@ -132,7 +132,7 @@ module Taking:
                     return false
             true
 
-        def begun(learner: CreditLearner&, taking: mutable TakingState&, offered: OfferedCredit&, cases: CaseTable&) -> void can[Memory.Allocate, Abort.Panic]:
+        def begun(learner: CreditLearner&, taking: mutable TakingState&, offered: OfferedCredit&, cases: WrittenCases&) -> void can[Memory.Allocate, Abort.Panic]:
             for row, place in offered.row_places.enumerate() |taking|:
                 Chains::add(&taking.rows, place, row.i64())
             for case, home in learner.cases.places.enumerate() |taking|:
@@ -142,7 +142,7 @@ module Taking:
 
         # Whether the table's numbers fit together and name each place once.
         def fits(learner: CreditLearner&, offered: OfferedCredit&) -> bool can[Memory.Allocate, Abort.Panic]:
-            places, ways = (Places::count(&learner.names), learner.names.parts.ends.count.i64())
+            places, ways = (TablePlaces::count(&learner.names), learner.names.parts.ends.count.i64())
             return false if offered.places.len != offered.counts.len or offered.row_places.len != offered.row_ways.len or offered.row_places.len != offered.shares.len
             return false if any place in offered.places where place < 0 or place >= places
             return false if any place in offered.row_places where place < 0 or place >= places
@@ -155,7 +155,7 @@ module Taking:
         def fails(taking: TakingState&) -> bool:
             2 * taking.failed > taking.judged and (count broke in taking.broken where broke) >= 2
 
-        def take_places(learner: mutable CreditLearner&, taking: mutable TakingState&, offered: OfferedCredit&, cases: CaseTable&) -> void can[Memory.Allocate, Abort.Panic]:
+        def take_places(learner: mutable CreditLearner&, taking: mutable TakingState&, offered: OfferedCredit&, cases: WrittenCases&) -> void can[Memory.Allocate, Abort.Panic]:
             begun(learner, taking, offered, cases)
             for at, place in offered.places.enumerate() |learner, taking|:
                 taking.refused.push(place) if not try_place(learner, taking, offered, cases, at)
@@ -163,7 +163,7 @@ module Taking:
     public:
         # Takes a peer's table in the order of its places, writes those left out to `refused` and gives how many they are.
         # `cases` are the cases held, each with the ways proposed for it now.
-        def take(learner: mutable CreditLearner&, offered: OfferedCredit, cases: CaseTable&, refused: mutable view[i64]) -> i64 error[CreditError] can[Memory.Allocate, Abort.Panic]:
+        def take(learner: mutable CreditLearner&, offered: OfferedCredit, cases: WrittenCases&, refused: mutable view[i64]) -> i64 error[CreditError] can[Memory.Allocate, Abort.Panic]:
             raise CreditError.Malformed if refused.len != offered.places.len or Cases::count(cases) != Cases::count(&learner.cases) or not Cases::named(cases, &learner.names) or not fits(learner, &offered)
             # What is only needed for this table goes when it was taken, and not with the learner.
             region taking_scope:

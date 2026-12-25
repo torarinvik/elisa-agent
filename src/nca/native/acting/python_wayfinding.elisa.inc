@@ -1,17 +1,17 @@
 """Ways to a goal over a Python caller's predictions, and what is kept of them."""
 include "./python_ways.elisa.inc"
 
-handler static PredictedPython(asked: WayObjects) for WayCaller:
-    def predicted(state: i64, act: i64, leads: mutable view[i64]) -> i64:
-        catch WayLabels::predicted(asked, state, act, leads):
+handler static PredictedPython(asked: WayObjects) for Predictions:
+    def predicted(state: i64, act: i64) -> Prediction error[WayError]:
+        catch WayLabels::predicted(asked, state, act):
             answer: answer
-            error _: -1
+            error _: raise WayError.Stopped
 
 module Wayfinding:
     private:
-        def shortest_from(asked: WayObjects, state: i64, most_calls: i64, most_states: i64) -> FoundWay error[WayError] can[Memory.Allocate, Abort.Panic]:
-            can WayCaller with PredictedPython(asked):
-                try Ways::shortest(state, PyTuple_Size(asked.actions).i64(), most_calls, most_states)
+        def shortest_from(asked: WayObjects, state: i64, most_calls: i64, most_states: i64) -> FoundWay? error[WayError] can[Memory.Allocate, Abort.Panic]:
+            can Predictions with PredictedPython(asked):
+                try Ways::shortest(state, PyTuple_Size(asked.actions).i64(), WayLimits{calls: most_calls, states: most_states})
 
         def entered(asked: WayObjects, state: py::Object) -> i64 error[WayError]:
             catch WayLabels::entered(asked, state):
@@ -22,9 +22,11 @@ module Wayfinding:
             for act in way.acts:
                 raise NumberingError.Raised if PyList_Append(into, (try PythonValues::item(asked.actions, act.isize()))) != 0
 
-        def listed(asked: WayObjects, way: FoundWay&, into: py::Object) -> bool error[WayError] can[Abort.Panic]:
-            catch write_acts(asked, way, into):
-                _: way.found
+        # Lists the actions of a way, if one was found, and says whether it was.
+        def listed(asked: WayObjects, found: FoundWay?, into: py::Object) -> bool error[WayError] can[Abort.Panic]:
+            way: FoundWay = get found else return false
+            catch write_acts(asked, &way, into):
+                _: true
                 error _: raise WayError.Stopped
 
         # Whether the state met is the goal.
@@ -64,9 +66,9 @@ module Wayfinding:
         # Searches anew from a state, whose key becomes the first number.
         def search_on(asked: WayObjects, followed: mutable FollowedWay&, state: py::Object, most_calls: i64, most_states: i64) -> bool error[WayError] can[Memory.Allocate, Abort.Panic]:
             try forget(asked)
-            way: FoundWay = try shortest_from(asked, (try entered(asked, state)), most_calls, most_states)
-            FollowedWays::follow(followed, &way) if way.found
-            way.found
+            way: FoundWay = get (try shortest_from(asked, (try entered(asked, state)), most_calls, most_states)) else return false
+            FollowedWays::follow(followed, &way)
+            true
 
     public:
         const AtGoal: i64 = 0
@@ -77,8 +79,7 @@ module Wayfinding:
         def shortest(asked: py::Object, initial: py::Object, most_calls: i64, most_states: i64, into: py::Object) -> bool error[WayError] can[Memory.Allocate, Abort.Panic]:
             caller: WayObjects = try objects(asked)
             return true if try arrives(caller, initial)
-            way: FoundWay = try shortest_from(caller, (try entered(caller, initial)), most_calls, most_states)
-            try listed(caller, &way, into)
+            try listed(caller, (try shortest_from(caller, (try entered(caller, initial)), most_calls, most_states)), into)
 
         # Lists the actions of a way in legs through waypoints, a mapping from keys to the steps thought to be left.
         def through(asked: py::Object, initial: py::Object, given: py::Object, reach: i64, most_calls: i64, into: py::Object) -> bool error[WayError] can[Memory.Allocate, Abort.Panic]:
@@ -89,9 +90,9 @@ module Wayfinding:
                     found: (found.numbers, found.estimates)
                     error _: raise WayError.Stopped
             start: i64 = try entered(caller, initial)
-            can WayCaller with PredictedPython(caller):
-                way: FoundWay = try Ways::through(start, PyTuple_Size(caller.actions).i64(), numbers[:], estimates[:], reach, most_calls)
-                try listed(caller, &way, into)
+            can Predictions with PredictedPython(caller):
+                way: FoundWay? = try Ways::through(start, PyTuple_Size(caller.actions).i64(), numbers[:], estimates[:], reach, WayLimits{calls: most_calls})
+                return try listed(caller, way, into)
 
         # The step that a way kept has for a state. Gives whether it is a step, and lists its key and its action.
         def matched(followed: mutable FollowedWay&, asked: py::Object, state: py::Object, step: py::Object) -> i64 error[WayError] can[Abort.Panic]:

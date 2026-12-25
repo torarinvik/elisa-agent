@@ -119,8 +119,7 @@ class Watching(Held, Generic[G, S, A], settled=("actions", "model", "sureness"),
 
     def chances(self, goal: G, state: S, left: int) -> dict[A, float]:
         """The chance of each move from ``state`` with ``left`` steps to go, were ``goal`` the other's."""
-        chances = array("d", bytes(8 * len(self.actions)))
-        self._asked(self._asked.kernel.chances, self._watched, self._asked.asked, self._goals[goal], state, left, chances)
+        chances = self._asked(self._asked.kernel.chances, self._watched, self._asked.asked, self._goals[goal], state, left)
         return dict(zip(self.actions, chances, strict=True))
 
     def seen(self, state: S, action: A, left: int) -> None:
@@ -128,14 +127,11 @@ class Watching(Held, Generic[G, S, A], settled=("actions", "model", "sureness"),
         self._asked(self._asked.kernel.seen, self._watched, self._asked.asked, state, self._moves[action], left)
 
     def weights(self) -> dict[G, float]:
-        weights = array("d", bytes(8 * len(self._goals)))
-        self._asked(self._asked.kernel.weights, self._watched, weights)
-        return dict(zip(self._goals, weights, strict=True))
+        return dict(zip(self._goals, self._asked(self._asked.kernel.weights, self._watched), strict=True))
 
     def expected(self, state: S, left: int) -> dict[A, float]:
         """The chance of each next move, over the goals as weighed."""
-        chances = array("d", bytes(8 * len(self.actions)))
-        self._asked(self._asked.kernel.expected, self._watched, self._asked.asked, state, left, chances)
+        chances = self._asked(self._asked.kernel.expected, self._watched, self._asked.asked, state, left)
         return dict(zip(self.actions, chances, strict=True))
 
 

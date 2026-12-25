@@ -1,9 +1,6 @@
-extern log(x: f64) -> f64
+include "./public/planning/depth_types.elisa"
 
-error HorizonError:
-    InvalidModel
-    InvalidEpisode
-    CounterExhausted
+extern log(x: f64) -> f64
 
 # Persistent depth selection in a declared context vocabulary (§89.5).
 # Counters and losses are caller-owned. -1 marks a loss not yet learned.

@@ -7,7 +7,7 @@ include "./credit/image.elisa.inc"
 # Cases to learn from or to judge a peer's table on.
 struct ProposedCases:
     memory: owned region
-    table: mutable CaseTable @memory
+    table: mutable WrittenCases @memory
 
 # The credit of ways at places and the cases seen at each place.
 struct CreditRows:
@@ -19,11 +19,11 @@ def credit_learner(weight: f64, rounds: i64, chance: f64, parted: bool, hold: f6
 
 # A list of cases with the ways that the caller proposes for them.
 def proposed_cases(given: py::Object, propose: py::Object, places: py::Object, ways: py::Object, ordered: bool, number_place: fn(py::Object) -> i64, name_ways: fn(py::Object) -> i64) -> ProposedCases error[NumberingError] can[Memory.Allocate, Abort.Panic]:
-    cases: mutable CaseTable = Cases::empty()
+    cases: mutable WrittenCases = Cases::empty()
     _ = |cases|
         try Proposals::add_cases(&cases, given, ProposingCaller{propose: propose, places: places, ways: ways, number_place: number_place, name_ways: name_ways}, ordered)
     region memory(4096)
-    ProposedCases{memory: move memory, table: CaseTable{places: cases.places[:].clone(), values: cases.values[:].clone(), proposals: NumberRows{values: cases.proposals.values[:].clone(), ends: cases.proposals.ends[:].clone()}}}
+    ProposedCases{memory: move memory, table: WrittenCases{places: cases.places[:].clone(), values: cases.values[:].clone(), proposals: NumberRows{values: cases.proposals.values[:].clone(), ends: cases.proposals.ends[:].clone()}}}
 
 def learn_cases(learner: mutable CreditLearner&, cases: ProposedCases&) -> void error[CreditError] can[Memory.Allocate, Abort.Panic]:
     try CreditLearning::learn(learner, &cases.table)

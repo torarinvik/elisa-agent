@@ -152,11 +152,11 @@ extend Native:
         # Does what the run wants of an expert that its host does not answer for.
         def follower_turn(asking: mutable ByteRun&, following: mutable Following&, store: mutable ByteMessages&) -> void error[HostedError] can[AskedExperts, AnswerStore, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Global{Read,Write}]:
             match HostedRuns::turn(following):
-                ExpertTurn.Question: try question_put(asking, following, store)
-                ExpertTurn.Delivery: try HostedRuns::delivered(&asking.run, following)
-                ExpertTurn.Lookup: try looked_up(asking, following, store)
-                ExpertTurn.Resumption: try conversation_resumed(asking, following, store)
-                ExpertTurn.None:
+                HostedTurn.Question: try question_put(asking, following, store)
+                HostedTurn.Delivery: try HostedRuns::delivered(&asking.run, following)
+                HostedTurn.Lookup: try looked_up(asking, following, store)
+                HostedTurn.Resumption: try conversation_resumed(asking, following, store)
+                HostedTurn.None:
                     place: i64 = get HostedRuns::wanted(&asking.run, following) else return
                     if asking.questions.libraries[place] is library:
                         try conversation_begun(asking, following, store, place, library)

@@ -1,0 +1,161 @@
+"""
+Ways through a maze, looking where it matters and choosing with floors, with no Python in the process (THEORY §89, §90).
+"""
+include "acting/followed_ways.elisa"
+include "acting/looking.elisa"
+include "acting/floors.elisa"
+
+extern fabs(value: f64) -> f64
+
+# Places in a square of so many a side, in rows. The goal lies in the last corner. The program can't tell what is behind the
+# walls. The actions lead up, right, down and left.
+const Side: i64 = 6
+
+# The only gap in the wall.
+const Gap: i64 = Side * (Side - 1) + 2
+
+def is_wall(place: i64) -> bool:
+    place % Side == 2 and place / Side < Side - 1
+
+# The place that an action leads to, or the same one at the edge.
+def beside(place: i64, act: i64) -> i64:
+    match act:
+        0: place - Side if place >= Side else place
+        1: place + 1 if place % Side < Side - 1 else place
+        2: place + Side if place / Side < Side - 1 else place
+        _: place - 1 if place % Side > 0 else place
+
+handler static Corridors() for Predictions:
+    def predicted(state: i64, act: i64) -> Prediction error[WayError]:
+        after: i64 = beside(state, act)
+        return Prediction.Arrives if after == Side * Side - 1
+        return Prediction.Unknown if is_wall(after)
+        Prediction.Goes(after)
+
+handler static Silent() for Predictions:
+    def predicted(state: i64, act: i64) -> Prediction error[WayError]:
+        Prediction.Unknown
+
+handler static Failing() for Predictions:
+    def predicted(state: i64, act: i64) -> Prediction error[WayError]:
+        raise WayError.Stopped
+
+# Whether the actions of a way lead from one of its states to the next and from the last to the goal.
+def leads(way: FoundWay&, steps: usize) -> bool can[Abort.Panic]:
+    return false if way.acts.count != steps or way.states.count != steps or way.states[0] != 0
+    for place, act in way.acts.enumerate():
+        after: i64 = beside(way.states[place], act)
+        return false if is_wall(after) or after != (way.states[place + 1] if place + 1 < steps else Side * Side - 1)
+    true
+
+def shortest_way() -> FoundWay? error[WayError] can[Predictions, Memory.Allocate, Abort.Panic]:
+    try Ways::shortest(0, 4, WayLimits{})
+
+# A way through the gap in the wall, which the program takes for good to pass.
+def way_in_legs() -> FoundWay? error[WayError] can[Predictions, Memory.Allocate, Abort.Panic]:
+    stops: i64[2] = [Side * (Side - 1), Gap]
+    left: f64[2] = [5.0, 3.0]
+    try Ways::through(0, 4, stops[:], left[:], 5, WayLimits{})
+
+# Both ways pass the only gap in the wall, and a way counts neither its first state nor its last.
+def passed_by_both(one: FoundWay&, other: FoundWay&) -> bool error[WayError] can[Memory.Allocate, Abort.Panic]:
+    passed: darray[i64] =
+        counts: mutable WaypointCounts = Waypoints::none()
+        _ = |counts|
+            try Waypoints::learn(&counts, one.states[:])
+            try Waypoints::learn(&counts, other.states[:])
+        Waypoints::most(&counts, 1.0)
+    (any place in passed where place == Gap) and not any place in passed where place == 0
+
+def ways() -> i32 error[WayError] can[Memory.Allocate, Abort.Panic]:
+    can Predictions with Corridors():
+        way: FoundWay = get (try shortest_way()) else return 1
+        legs: FoundWay = get (try way_in_legs()) else return 2
+        return 3 if not leads(&way, 10) or not leads(&legs, 10)
+        return 0 if try passed_by_both(&way, &legs)
+    4
+
+def following() -> i32 error[WayError] can[Memory.Allocate, Abort.Panic]:
+    can Predictions with Corridors():
+        again: FollowedStep =
+            followed: mutable FollowedWay = FollowedWays::none()
+            for step in 0..<10 |followed, place: i64 = 0|:
+                place <- |followed|
+                    next: FollowedStep = get (try FollowedWays::next(&followed, place, 4, WayLimits{})) else return 11
+                    return 12 if next.searched != (step == 0)
+                    beside(place, next.act)
+                return 13 if (place == Side * Side - 1) != (step == 9)
+            # A state that the way does not expect asks for a new one.
+            get (try FollowedWays::next(&followed, 1, 4, WayLimits{})) else return 14
+        return 0 if again.searched
+    15
+
+def fails(limits: WayLimits, wanted: WayError) -> bool can[Predictions, Memory.Allocate, Abort.Panic]:
+    catch Ways::shortest(0, 4, limits):
+        _: false
+        error reason: reason == wanted
+
+def finds_none() -> bool can[Predictions, Memory.Allocate, Abort.Panic]:
+    catch Ways::shortest(0, 4, WayLimits{}):
+        way: way == null
+        error _: false
+
+def ends() -> i32 can[Memory.Allocate, Abort.Panic]:
+    can Predictions with Silent():
+        return 21 if not finds_none()
+        return 22 if not fails(WayLimits{calls: 3}, WayError.CallsSpent)
+    can Predictions with Failing():
+        return 23 if not fails(WayLimits{}, WayError.Stopped)
+    0
+
+# Two worlds, as likely. One action is right in one world and the other in the other. A look tells them apart for sure, a
+# second one is no better than none, and a third costs more than it brings.
+def looks() -> i32 error[LookingError] can[Memory.Allocate, Abort.Panic]:
+    after: darray[f64] =
+        belief: f64[2] = [0.5, 0.5]
+        _ =
+            sure: f64[4] = [1.0, 0.0, 0.0, 1.0]
+            return 31 if not (try looks_when_worth_it(belief[:], sure[:]))
+        shown: f64[2] = [0.0, 0.25]
+        try Looking::after(belief[:], shown[:])
+    0 if after[0] == 0.0 and after[1] == 1.0 else 32
+
+# What tells the worlds apart for sure is here also what each action is worth in each world.
+def looks_when_worth_it(belief: view[f64], sure: view[f64]) -> bool error[LookingError] can[Memory.Allocate, Abort.Panic]:
+    best: usize =
+        blind: f64[2] = [1.0, 1.0]
+        offered: WorldLook[3] = [WorldLook{chances: blind[:], outcomes: 1, price: 0.0}, WorldLook{chances: sure, outcomes: 2, price: 0.7}, WorldLook{chances: sure, outcomes: 2, price: 0.1}]
+        return false if (try Looking::chosen(belief, sure, offered[0:2], 1)) != null
+        return false if fabs((try Looking::gain(belief, sure, offered[2], 3)) - 1.4) > 1.0e-12
+        get (try Looking::chosen(belief, sure, offered[:], 1)) else return false
+    best == 2
+
+# The second action leaves more in all, and the second entity below its floor.
+def floors() -> i32 can[Memory.Allocate, Abort.Panic]:
+    weighed: FlooredActions =
+        levels: f64[4] = [2.0, 3.0, 9.0, 1.0]
+        held: f64[2] = [-1.0 / 0.0, 2.0]
+        Floors::weighed(levels[:], held[:], 1.0e-9)
+    return 41 if Floors::chosen(&weighed) != 0 or Floors::least_price(&weighed) != 5.0
+    0 if Floors::priced(&weighed, 1, 6.0) == 4.0 and Floors::priced(&weighed, 0, 6.0) == 5.0 else 42
+
+def and_then(status: i32, check: fn() -> i32 can[Memory.Allocate, Abort.Panic]) -> i32 can[Memory.Allocate, Abort.Panic]:
+    check() if status == 0 else status
+
+def found_ways() -> i32 can[Memory.Allocate, Abort.Panic]:
+    catch ways():
+        status: status
+        error _: 51
+
+def followed_ways() -> i32 can[Memory.Allocate, Abort.Panic]:
+    catch following():
+        status: status
+        error _: 52
+
+def chosen_looks() -> i32 can[Memory.Allocate, Abort.Panic]:
+    catch looks():
+        status: status
+        error _: 53
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    found_ways().and_then(followed_ways).and_then(ends).and_then(chosen_looks).and_then(floors)

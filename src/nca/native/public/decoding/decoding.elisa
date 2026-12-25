@@ -43,7 +43,7 @@ module WeighedDecoding:
     private:
         # The automaton, once it fits the rows.
         def fitting(rows: ReadRows, automaton: OwnedAutomaton&) -> Automaton error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            raise DecodingError.Shape if not Readings::equal(rows.alphabet, automaton.alphabet[:])
+            raise DecodingError.Shape if not TermReadings::equal(rows.alphabet, automaton.alphabet[:])
             try AutomatonDecoder::check(rows, PriorShapes::automaton(automaton))
             PriorShapes::automaton(automaton)
 

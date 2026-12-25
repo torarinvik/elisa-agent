@@ -81,18 +81,18 @@ module EncoderTypes:
             form: EncoderType = try described(entry)
             meaning: CanonicalValue =
                 whole: CanonicalValue =
-                    known_by: darray[CanonicalField] = [CanonicalField{name: name, value: try Spellings::field(arguments, name)} for name in form.known_by]
-                    said: darray[CanonicalField] = [CanonicalField{name: "source", value: source}, CanonicalField{name: "meaning", value: try Spellings::text(form.meaning)}]
-                    try Spellings::joined(known_by[:], said[:])
-                try Spellings::text(whole.spelling[:].sview())
+                    known_by: darray[CanonicalField] = [CanonicalField{name: name, value: try ProgramSpellings::field(arguments, name)} for name in form.known_by]
+                    said: darray[CanonicalField] = [CanonicalField{name: "source", value: source}, CanonicalField{name: "meaning", value: try ProgramSpellings::text(form.meaning)}]
+                    try ProgramSpellings::joined(known_by[:], said[:])
+                try ProgramSpellings::text(whole.spelling[:].sview())
             fields: darray[CanonicalField] =
                 nothing: darray[CanonicalValue] = []
                 [
-                    CanonicalField{name: "kind", value: try Spellings::text("constructor")}, CanonicalField{name: "name", value: try Spellings::text(form.name)},
-                    CanonicalField{name: "version", value: try Spellings::text("1")}, CanonicalField{name: "arity", value: CanonicalValues::whole(0)},
+                    CanonicalField{name: "kind", value: try ProgramSpellings::text("constructor")}, CanonicalField{name: "name", value: try ProgramSpellings::text(form.name)},
+                    CanonicalField{name: "version", value: try ProgramSpellings::text("1")}, CanonicalField{name: "arity", value: CanonicalValues::whole(0)},
                     CanonicalField{name: "meaning", value: meaning}, CanonicalField{name: "refines", value: CanonicalValues::list(nothing[:])}
                 ]
-            try Spellings::object(fields[:])
+            try ProgramSpellings::object(fields[:])
 
         # The type that such a constructor builds.
         def built(constructor: CanonicalValue&) -> CanonicalValue error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
@@ -100,13 +100,13 @@ module EncoderTypes:
                 characters: darray[u8] = PackageObjects::reference(constructor.spelling[:])
                 none: darray[sview] = []
                 PackageObjects::type_of(characters[:].sview(), none[:])
-            try Spellings::text(typed[:].sview())
+            try ProgramSpellings::text(typed[:].sview())
 
 module DerivedManifests:
     private:
         def number_in(arguments: CanonicalValue&, name: sview) -> f64 error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
-            value: CanonicalValue = try Spellings::field(arguments, name)
-            try Spellings::number(&value)
+            value: CanonicalValue = try ProgramSpellings::field(arguments, name)
+            try ProgramSpellings::number(&value)
 
         def with_contract(contract: CanonicalValue, others: darray[CanonicalField]) -> darray[CanonicalField] can[Memory.Allocate]:
             fields: mutable darray[CanonicalField] = [CanonicalField{name: "contract", value: contract}]
@@ -114,11 +114,11 @@ module DerivedManifests:
             fields
 
         def contract_of(manifest: CanonicalValue&) -> CanonicalValue error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
-            try Spellings::field(manifest, "contract")
+            try ProgramSpellings::field(manifest, "contract")
 
         def type_text(manifest: CanonicalValue&) -> darray[u8] error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
             output: CanonicalValue = try Declarations::output(manifest)
-            try Spellings::characters(&output)
+            try ProgramSpellings::characters(&output)
 
         # `pair[left,right]`, the type of two answers as one value.
         def pair_type(left: CanonicalValue&, right: CanonicalValue&) -> CanonicalValue error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
@@ -127,12 +127,12 @@ module DerivedManifests:
                 second: darray[u8] = try type_text(right)
                 pieces: view[u8][5] = ["pair["[:], first[:], ","[:], second[:], "]"[:]]
                 [letter for piece in pieces[:] for letter in piece]
-            try Spellings::text(characters[:].sview())
+            try ProgramSpellings::text(characters[:].sview())
 
         def of_head(arguments: CanonicalValue&) -> darray[CanonicalField] error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
             nothing: darray[CanonicalValue] = []
             [
-                CanonicalField{name: "contract", value: try Spellings::field(arguments, "contract")}, CanonicalField{name: "cost", value: try Spellings::field(arguments, "cost")},
+                CanonicalField{name: "contract", value: try ProgramSpellings::field(arguments, "contract")}, CanonicalField{name: "cost", value: try ProgramSpellings::field(arguments, "cost")},
                 CanonicalField{name: "calls", value: CanonicalValues::list(nothing[:])}, CanonicalField{name: "expected_calls", value: CanonicalValues::nothing()},
                 CanonicalField{name: "effects", value: CanonicalValues::list(nothing[:])}
             ]
@@ -144,9 +144,9 @@ module DerivedManifests:
                 try Declarations::giving(measurement, try EncoderTypes::built(&constructor))
             cost: f64 = (try Declarations::cost(measurement)) + (try number_in(arguments, "cost"))
             [
-                CanonicalField{name: "contract", value: contract}, CanonicalField{name: "cost", value: try Spellings::real(cost)},
-                CanonicalField{name: "calls", value: try Spellings::field(measurement, "calls")}, CanonicalField{name: "expected_calls", value: try Spellings::field(measurement, "expected_calls")},
-                CanonicalField{name: "effects", value: try Spellings::field(measurement, "effects")}
+                CanonicalField{name: "contract", value: contract}, CanonicalField{name: "cost", value: try ProgramSpellings::real(cost)},
+                CanonicalField{name: "calls", value: try ProgramSpellings::field(measurement, "calls")}, CanonicalField{name: "expected_calls", value: try ProgramSpellings::field(measurement, "expected_calls")},
+                CanonicalField{name: "effects", value: try ProgramSpellings::field(measurement, "effects")}
             ]
 
         def of_delegating(arguments: CanonicalValue&, manifests: view[CanonicalValue]) -> darray[CanonicalField] error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
@@ -244,8 +244,8 @@ module DerivedManifests:
         # Whether the manifest of an object says what follows from its parts, and these fit together.
         def agrees(value: CanonicalValue&, entry: LearnedEntry, arguments: CanonicalValue&, manifests: view[CanonicalValue], expert: Learned) -> bool error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
             return false if not (try fitting(entry, manifests))
-            manifest: CanonicalValue = try Spellings::field(value, "manifest")
-            return false if not LearnedEntries::stands_alone(entry) and not same(manifest, try Spellings::field(arguments, "manifest"))
+            manifest: CanonicalValue = try ProgramSpellings::field(value, "manifest")
+            return false if not LearnedEntries::stands_alone(entry) and not same(manifest, try ProgramSpellings::field(arguments, "manifest"))
             expected: darray[CanonicalField] =
                 if expert is Learned.Tree(features, nodes):
                     raise LearnedObjectError.Malformed if not DecisionTrees::sound(nodes[:], features.count)
@@ -254,4 +254,4 @@ module DerivedManifests:
                 else:
                     try derived(entry, arguments, manifests)
             for field in expected |agreeing: bool = true| -> agreeing:
-                agreeing <- agreeing and same(try Spellings::field(&manifest, field.name), field.value)
+                agreeing <- agreeing and same(try ProgramSpellings::field(&manifest, field.name), field.value)

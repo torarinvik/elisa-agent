@@ -72,14 +72,14 @@ module Proposals:
             order: darray[i64] = try PythonValues::ranks(texts)
             NumberedCase{proposals: [order[number] if at % 3 == 1 else number for at, number in row.enumerate()], right: order[value] if value >= 0 else value}
 
-        def add_numbered(cases: mutable CaseTable&, place: i64, right: py::Object?, found: py::Object, ways: py::Object, ordered: bool) -> bool error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+        def add_numbered(cases: mutable WrittenCases&, place: i64, right: py::Object?, found: py::Object, ways: py::Object, ordered: bool) -> bool error[NumberingError] can[Memory.Allocate, Abort.Panic]:
             _ = |cases|
                 one: NumberedCase = get (try case_numbers(found, right, ways, ordered)) else return false
                 Cases::add(cases, place, one.right, one.proposals[:])
             true
 
         # Asks the caller for the ways of a case, which is a place, what was met there and the right value.
-        def add_case(cases: mutable CaseTable&, one: py::Object, caller: ProposingCaller, ordered: bool) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+        def add_case(cases: mutable WrittenCases&, one: py::Object, caller: ProposingCaller, ordered: bool) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
             parts: py::Object = get PySequence_Tuple(one) else raise NumberingError.Raised
             defer block:
                 Py_DecRef(parts)
@@ -104,7 +104,7 @@ module Proposals:
     public:
         # Adds a list of cases with the ways that the caller proposes for them. With `ordered` the numbers of values decide
         # between those believed alike.
-        def add_cases(cases: mutable CaseTable&, given: py::Object, caller: ProposingCaller, ordered: bool) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+        def add_cases(cases: mutable WrittenCases&, given: py::Object, caller: ProposingCaller, ordered: bool) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
             for place in 0..<PyList_Size(given) |cases|:
                 one: py::Object = get PyList_GetItem(given, place) else raise NumberingError.Raised
                 try add_case(cases, one, caller, ordered)
@@ -114,7 +114,7 @@ module Proposals:
         def written(learner: CreditLearner&, home: py::Object, found: py::Object, places: py::Object, ways: py::Object) -> i64 error[NumberingError] can[Memory.Allocate, Abort.Panic]:
             place: i64 = try PythonValues::number_held(places, home)
             return -2 if place == PythonValues::Unnumbered
-            raise NumberingError.Malformed if place < 0 or place >= Places::count(&learner.names)
-            cases: mutable CaseTable = Cases::empty()
+            raise NumberingError.Malformed if place < 0 or place >= TablePlaces::count(&learner.names)
+            cases: mutable WrittenCases = Cases::empty()
             return -2 if not try add_numbered(&cases, place, null, found, ways, true)
             CreditLearning::written(learner, place, cases.proposals.values[:])

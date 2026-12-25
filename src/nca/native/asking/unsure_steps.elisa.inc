@@ -139,7 +139,7 @@ module UnsureSteps:
 
         # Records where an asking that was served led, and what that says of how sure to be.
         def arrive(inquiry: Inquiry&, habits: AskerHabits, uses: mutable AskingLearning&, book: mutable AskingBook&, sure: mutable SurenessBook&, last: AskedAt, place: i64, chances: view[f64]) -> void error[AskingError] can[Memory.Allocate, Abort.Panic]:
-            try UnsureInquiries::arrive(&inquiry.state, uses, book, ServedAsking{place: last.place, asking: last.asking, later: place}, chances)
+            try UnsureInquiries::arrive(&inquiry.state, uses, book, FollowedAsking{place: last.place, asking: last.asking, later: place}, chances)
             if habits.follows:
                 try UnsureInquiries::follow(&inquiry.state, sure, chances)
 
@@ -233,4 +233,4 @@ module UnsureSteps:
                 try UnsureInquiries::judge(&inquiry.state, book, place, paid)
 
         def ended(inquiry: Inquiry&, uses: mutable AskingLearning&, book: mutable AskingBook&, last: AskedAt, paid: f64) -> void error[AskingError] can[Memory.Allocate, Abort.Panic]:
-            try UnsureInquiries::end(&inquiry.state, uses, book, ServedAsking{place: last.place, asking: last.asking, later: Over}, paid)
+            try UnsureInquiries::end(&inquiry.state, uses, book, FollowedAsking{place: last.place, asking: last.asking, later: Over}, paid)

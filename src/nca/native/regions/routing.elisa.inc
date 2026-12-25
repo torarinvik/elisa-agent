@@ -61,7 +61,7 @@ struct RoutedOffers:
     ends: mutable darray[i64]
     offered: mutable RegionOffers
 
-module Routing:
+module RegionRouting:
     private:
         def told(answer: i64) -> i64 error[RoutingError]:
             raise RoutingError.Stopped if answer < 0

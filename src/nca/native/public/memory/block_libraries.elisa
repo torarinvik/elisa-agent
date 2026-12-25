@@ -181,7 +181,7 @@ module HeldFiles:
 
         # The number of a name whose bytes are now in memory.
         def loaded(shelf: mutable Shelf&, held: mutable ResultShelf&, name: sview) -> i64 error[ShelfError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
-            asked: Asked = try (Shelves::asked(shelf, name[:]) can Global{Read,Write})
+            asked: AskedPages = try (Shelves::asked(shelf, name[:]) can Global{Read,Write})
             if not asked.held:
                 catch DigestFiles::contents(Shelves::path(shelf, name[:], false)[:]):
                     bytes: hold(shelf, held, asked.number, bytes[:])

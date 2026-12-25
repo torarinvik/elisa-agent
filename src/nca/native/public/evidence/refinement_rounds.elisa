@@ -14,7 +14,7 @@ include "../internal/case_tests.elisa"
 include "./evidence_types.elisa"
 include "./risk_ledger.elisa"
 
-enum CaseEnd:
+enum RefiningEnd:
     Within
     # Nobody could do better, or the rounds were used up.
     Above
@@ -24,7 +24,7 @@ enum CaseEnd:
     Stopped
 
 struct RefinedCase:
-    end: CaseEnd
+    end: RefiningEnd
     # The rounds that it was run in.
     runs: i64
 
@@ -72,17 +72,17 @@ module RefinementRounds:
             helped
 
         # How a case ends after a run, or null where it goes on.
-        def ended(case: i64, limit: f64, last: bool, asked: mutable dict[i64, bool]&) -> CaseEnd? can[RefinableRuns, Memory.Allocate, Abort.Panic]:
+        def ended(case: i64, limit: f64, last: bool, asked: mutable dict[i64, bool]&) -> RefiningEnd? can[RefinableRuns, Memory.Allocate, Abort.Panic]:
             match RiskLedgers::verdict(RefinableRuns.ledger(case), limit):
-                RiskVerdict.Within: CaseEnd.Within
-                RiskVerdict.Unreported: CaseEnd.Unreported
-                RiskVerdict.Above: CaseEnd.Above if last or not improved(case, asked) else null
+                RiskVerdict.Within: RefiningEnd.Within
+                RiskVerdict.Unreported: RefiningEnd.Unreported
+                RiskVerdict.Above: RefiningEnd.Above if last or not improved(case, asked) else null
 
     public:
         # Runs so many cases until each is settled, in `rounds` rounds at most.
         def settled(cases: i64, limit: f64, rounds: i64) -> RefinedRounds error[EvidenceError] can[RefinableRuns, Memory.Allocate, Abort.Panic]:
             raise EvidenceError.Setting if rounds < 1 or not (limit >= 0.0)
-            found: mutable darray[RefinedCase] = [RefinedCase{end: CaseEnd.Stopped, runs: 0} for _ in 0..<cases]
+            found: mutable darray[RefinedCase] = [RefinedCase{end: RefiningEnd.Stopped, runs: 0} for _ in 0..<cases]
             round: i64 = |found|
                 every: darray[i64] = [case for case in 0..<cases]
                 while pending.count > 0 |found, pending: mutable darray[i64] = every, round: i64 = 0| -> round:

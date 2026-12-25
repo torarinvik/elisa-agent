@@ -23,26 +23,26 @@ module HypothesisInterface:
         const Malformed: i32 = 200
 
         def shown(book: mutable HypothesisBook&, test: i64, outcome: i64, kept: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
-            catch Hypotheses::show(book, test, outcome):
+            catch KeptHypotheses::show(book, test, outcome):
                 before:
                     kept[0] <- before
                     Success
                 error _: Malformed
 
         def proposed(book: mutable HypothesisBook&, tests: view[i64], outcomes: view[i64], rule: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
-            catch Hypotheses::propose(book, tests, outcomes):
+            catch KeptHypotheses::propose(book, tests, outcomes):
                 number:
                     rule[0] <- number
                     Success
                 error _: Malformed
 
         def refused(book: mutable HypothesisBook&, test: i64) -> i32 can[Memory.Allocate, Abort.Panic]:
-            catch Hypotheses::refuse(book, test):
+            catch KeptHypotheses::refuse(book, test):
                 _: Success
                 error _: Malformed
 
         def refuted(book: HypothesisBook&, rule: i64, test: mutable view[i64]) -> i32 can[Abort.Panic]:
-            catch Hypotheses::refuting(book, rule):
+            catch KeptHypotheses::refuting(book, rule):
                 found:
                     test[0] <- found
                     Success
@@ -62,7 +62,7 @@ module HypothesisInterface:
     public:
         def open(book: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if book.len != 1
-            Handles::settled[HypothesisBook](Hypotheses::opened(), book)
+            Handles::settled[HypothesisBook](KeptHypotheses::opened(), book)
 
         def close(book: uintptr) -> void can[Abort.Panic, Memory.Release, Unsafe.PointerCast]:
             Handles::closed[HypothesisBook](book)
@@ -85,17 +85,17 @@ module HypothesisInterface:
 
         def next(book: uintptr, tests: view[i64], place: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if book == 0 or place.len != 1
-            place[0] <- Hypotheses::next_test(Handles::at[HypothesisBook](book), tests)
+            place[0] <- KeptHypotheses::next_test(Handles::at[HypothesisBook](book), tests)
             Success
 
         def foretell(book: uintptr, test: i64, outcomes: mutable view[i64], rules: mutable view[i64], count: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if book == 0 or count.len != 1
-            told: darray[i64] = Hypotheses::foretell(Handles::at[HypothesisBook](book), test)
+            told: darray[i64] = KeptHypotheses::foretell(Handles::at[HypothesisBook](book), test)
             split(told[:], outcomes, rules, count)
 
         def gains(book: uintptr, wanted: i64, tests: view[i64], gains: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if book == 0 or gains.len != tests.len
-            gained: darray[f64] = Hypotheses::gains(Handles::at[HypothesisBook](book), wanted, tests)
+            gained: darray[f64] = KeptHypotheses::gains(Handles::at[HypothesisBook](book), wanted, tests)
             weighed(gained[:], gains)
 
 export fn elisa_agent_hypotheses_open(book: mutable view[uintptr]) -> i32 = HypothesisInterface::open

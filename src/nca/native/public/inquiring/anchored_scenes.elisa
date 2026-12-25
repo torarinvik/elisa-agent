@@ -11,7 +11,7 @@ value read, and 1, 2 or 3 for behind, level and ahead. A probe is a row: its kin
 reads towards, the axis it reads along, and then its position or offset. What a kind does not use is 0.
 """
 include "std:collections.elisa"
-include "../planning_parts/word_table.elisa.inc"
+include "../internal/relevance.elisa"
 
 error SceneError:
     # The positions are not one row for each value, two of them are the same, or a probe is not one.

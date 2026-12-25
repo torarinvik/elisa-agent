@@ -1,0 +1,128 @@
+"""
+Looking as far ahead as it pays, and refining until it no longer does, with no Python in the process (THEORY §17.6, §22.4, §89.5).
+"""
+include "planning/adaptive_plans.elisa"
+include "decoding/stopping_rules.elisa"
+include "evidence/safe_policies.elisa"
+
+extern fabs(value: f64) -> f64
+
+# Action 0 pays in state 0 and costs in state 1, and action 1 the other way round. Action 2 shows the state.
+handler static Two() for PossibleSteps:
+    def steps(state: i64, action: i64) -> darray[PossibleStep] error[ContingentError]:
+        return [PossibleStep{after: state, observation: state, reward: 0.0}] if action == 2
+        [PossibleStep{after: state, observation: 2, reward: 1.0 if action == state else -1.0}]
+
+def two() -> ContingentModel error[ContingentError] can[Memory.Allocate, Abort.Panic]:
+    leaves: f64[2] = [0.0, 0.0]
+    can PossibleSteps with Two():
+        return try ContingentModels::made(ModelTerms{states: 2, actions: 3, discount: 0.9}, leaves[:])
+
+# A choice, and after it what the deepest look would tell.
+def told(learned: mutable LearnedDepths&, wanted: i64, reflex: f64) -> bool error[HorizonError] can[Memory.Allocate, Abort.Panic]:
+    depth: i64 = try LearningDepths::chosen(learned, 0)
+    values: f64[2] = [reflex, 1.0]
+    try LearningDepths::judged(learned, 0, 1.0, values[:])
+    depth == wanted
+
+# Two looks with a reflex between them, or null where another depth was chosen.
+def taught() -> LearnedDepths? error[HorizonError] can[Memory.Allocate, Abort.Panic]:
+    learned: mutable LearnedDepths =
+        depths: i64[2] = [0, 5]
+        costs: f64[2] = [0.0, 0.25]
+        try LearningDepths::opened(depths[:], costs[:], DepthRule{rate: 0.5, settle: 1, check: 3})
+    return null if not (try told(&learned, 5, 1.0)) or not (try told(&learned, 0, 0.0)) or not (try told(&learned, 5, 1.0))
+    move learned
+
+def learned_depths() -> i32 error[HorizonError] can[Memory.Allocate, Abort.Panic]:
+    record: DepthRecord =
+        opened: mutable LearnedDepths =
+            image: darray[u8] =
+                learned: LearnedDepths = get (try taught()) else return 1
+                LearnedDepthImages::saved(&learned)
+            _ =
+                damaged: darray[u8] = [byte ^ 1 if place == 20 else byte for place, byte in image.enumerate()]
+                return 2 if LearnedDepthImages::opened(damaged[:]) != null
+            get LearnedDepthImages::opened(image[:]) else return 3
+        # The third choice after the first is to check, and then the reflex has lost less than looking costs.
+        return 4 if (try LearningDepths::chosen(&opened, 0)) != 5 or (try LearningDepths::chosen(&opened, 0)) != 0
+        try LearningDepths::state(&opened, 0)
+    0 if record.made == 5 and record.losses[0] == 0.25 and record.losses[1] == 0.0 else 5
+
+# Two decisions in state 0, where the reflex is wrong.
+def adaptive() -> i32 error[ContingentError, HorizonError] can[Memory.Allocate, Abort.Panic]:
+    record: DepthRecord =
+        learned: mutable LearnedDepths =
+            depths: i64[3] = [0, 1, 2]
+            costs: f64[3] = [0.0, 0.04, 0.08]
+            try LearningDepths::opened(depths[:], costs[:], DepthRule{rate: 0.1, settle: 1, check: 4})
+        first, second = |learned|
+            model: ContingentModel = try two()
+            belief: f64[2] = [1.0, 0.0]
+            deepest: AdaptiveDecision = try AdaptivePlans::decided(&model, &learned, 0, belief[:], 1, SearchLimits{steps: 15})
+            (deepest, try AdaptivePlans::decided(&model, &learned, 0, belief[:], 1, SearchLimits{steps: 15}))
+        return 11 if first.depth != 2 or first.action != 0 or second.depth != 1 or second.action != 0
+        return 12 if fabs(first.worth - 1.9) > 1.0e-12 or second.worth != 1.0
+        try LearningDepths::state(&learned, 0)
+    # The reflex would have lost what it costs now and later. A look one step ahead chose as well.
+    0 if record.made == 2 and fabs(record.losses[0] - 2.0) < 1.0e-12 and record.losses[1] == 0.0 else 13
+
+def beliefs() -> i32 error[ContingentError] can[Memory.Allocate, Abort.Panic]:
+    model: ContingentModel = try two()
+    even: f64[2] = [0.5, 0.5]
+    shown: darray[f64] = try ContingentModels::belief_after(&model, even[:], 2, 1)
+    return 21 if shown[0] != 0.0 or shown[1] != 1.0
+    catch ContingentModels::belief_after(&model, shown[:], 2, 0):
+        _: 22
+        error reason: 0 if reason == ContingentError.Belief else 23
+
+# Runs that came to a bound of 10 never answered, and those near the target did.
+def stopping() -> i32 error[PolicyError] can[Memory.Allocate, Abort.Panic]:
+    image: darray[u8] =
+        states: RefiningState[2] = [RefiningState{bound: 10.0, open_charge: 1.0, cost: 1.0}, RefiningState{bound: 0.2, open_charge: 0.2, cost: 1.0}]
+        ends: i64[2] = [1, 2]
+        answered: f64[2] = [0.0, 1.0]
+        costs: f64[2] = [5.0, 1.5]
+        rule: StoppingRule = try Stopping::fitted(StoppingWay{target: 0.1}, states[:], ends[:], answered[:], costs[:])
+        StoppingRuleImages::saved(&rule)
+    rule: StoppingRule = get StoppingRuleImages::opened(image[:]) else return 31
+    return 32 if not Stopping::stops(&rule, RefiningState{bound: 10.5, open_charge: 1.0, cost: 0.0})
+    return 33 if Stopping::stops(&rule, RefiningState{bound: 0.2, open_charge: 0.2, cost: 0.0})
+    34 if Stopping::stops(&rule, RefiningState{bound: 1.0e6, open_charge: 0.2, cost: 0.0}) else 0
+
+def safe() -> i32 error[PolicyError] can[Memory.Allocate, Abort.Panic]:
+    audits: PolicyAudit[3] = [PolicyAudit{answered: 10, wrong: 5}, PolicyAudit{answered: 900, wrong: 1}, PolicyAudit{answered: 1000, wrong: 0}]
+    order: darray[i64] = try Certifying::ordered(audits[:], 0.05)
+    return 41 if order[0] != 2 or order[1] != 1 or order[2] != 0
+    0 if (try Certifying::declared(audits[:], order[:], 0.05, 0.01)) == 2 else 42
+
+def and_then(status: i32, check: fn() -> i32 can[Memory.Allocate, Abort.Panic]) -> i32 can[Memory.Allocate, Abort.Panic]:
+    check() if status == 0 else status
+
+def first() -> i32 can[Memory.Allocate, Abort.Panic]:
+    catch learned_depths():
+        status: status
+        error _: 51
+
+def second() -> i32 can[Memory.Allocate, Abort.Panic]:
+    catch adaptive():
+        status: status
+        error _: 52
+
+def third() -> i32 can[Memory.Allocate, Abort.Panic]:
+    catch beliefs():
+        status: status
+        error _: 53
+
+def fourth() -> i32 can[Memory.Allocate, Abort.Panic]:
+    catch stopping():
+        status: status
+        error _: 54
+
+def fifth() -> i32 can[Memory.Allocate, Abort.Panic]:
+    catch safe():
+        status: status
+        error _: 55
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    first().and_then(second).and_then(third).and_then(fourth).and_then(fifth)

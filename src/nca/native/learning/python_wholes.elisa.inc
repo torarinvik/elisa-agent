@@ -3,7 +3,7 @@ The parts of a Python caller's wholes, the learners that judge them, and chooser
 `WholeHeld` lays it out, and an empty list that then holds the parts of the wholes in question, each as a tuple of its sort
 and of what is seen of it.
 """
-include "./wholes.elisa.inc"
+include "../public/inquiring/judged_wholes.elisa"
 include "../credit/calls.elisa.inc"
 
 extern PyObject_VectorcallMethod(name: py::Object, arguments: py::Object&, count: usize, names: py::Object?) -> py::Object?
@@ -78,7 +78,7 @@ module PythonWholes:
             raise NumberingError.Raised if value == -1.0 and PyErr_Occurred() != null
             value
 
-        def votes(asked: PythonParts, part: usize) -> PartVotes error[NumberingError] can[Abort.Panic]:
+        def votes(asked: PythonParts, part: usize) -> JudgementVotes error[NumberingError] can[Abort.Panic]:
             given: py::Object = try answered(asked, part, WholeHeld.Votes, null)
             defer block:
                 Py_DecRef(given)
@@ -86,7 +86,7 @@ module PythonWholes:
             defer block:
                 Py_DecRef(pair)
             raise NumberingError.Malformed if PyTuple_Size(pair) != 2
-            PartVotes{good: try share(pair, 0), bad: try share(pair, 1)}
+            JudgementVotes{good: try share(pair, 0), bad: try share(pair, 1)}
 
         def unmet(asked: PythonParts, part: usize) -> i64 error[NumberingError] can[Abort.Panic]:
             count: py::Object = try answered(asked, part, WholeHeld.Unmet, (try held(asked, WholeHeld.Together)))
@@ -162,8 +162,8 @@ module PythonChoosers:
                 try add_shares(answer, scores)
 
 # What a learner raises ends the call, and Python raises it.
-handler static AskedParts(asked: PythonParts) for PartLearners:
-    def votes(part: usize) -> PartVotes error[PartError]:
+handler static AskedParts(asked: PythonParts) for JudgedParts:
+    def votes(part: usize) -> JudgementVotes error[PartError]:
         catch PythonWholes::votes(asked, part):
             found: found
             error reason: raise refusal(reason)

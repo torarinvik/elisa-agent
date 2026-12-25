@@ -12,7 +12,7 @@ world with a state of it as one state here.
 """
 include "../internal/branching.elisa"
 
-error ModelError:
+error ContingentError:
     # The model has no states, actions or observations, a value for each state is missing, or a number in it is out of range.
     Model
     # A step leads to a state that the model does not have.
@@ -35,7 +35,7 @@ struct PossibleStep:
 
 effect PossibleSteps:
     # The steps that an action may take in a state. Their probabilities sum to 1.
-    def steps(state: i64, action: i64) -> darray[PossibleStep] error[ModelError]
+    def steps(state: i64, action: i64) -> darray[PossibleStep] error[ContingentError]
 
 struct ModelTerms:
     states: i64
@@ -78,15 +78,15 @@ module ContingentModels:
         const Ended: i64 = -1
         const Unforeseen: i64 = -2
 
-        def refusal(reason: BranchError) -> ModelError:
+        def refusal(reason: BranchError) -> ContingentError:
             match reason:
-                BranchError.InvalidModel: ModelError.Model
-                BranchError.InvalidBelief: ModelError.Belief
-                BranchError.BudgetExceeded: ModelError.Budget
+                BranchError.InvalidModel: ContingentError.Model
+                BranchError.InvalidBelief: ContingentError.Belief
+                BranchError.BudgetExceeded: ContingentError.Budget
 
-        def add(gathered: mutable GatheredSteps&, step: PossibleStep, terms: ModelTerms) -> void error[ModelError] can[Memory.Allocate]:
-            raise ModelError.Left if step.after < 0 or step.after >= terms.states
-            raise ModelError.Model if step.observation < 0
+        def add(gathered: mutable GatheredSteps&, step: PossibleStep, terms: ModelTerms) -> void error[ContingentError] can[Memory.Allocate]:
+            raise ContingentError.Left if step.after < 0 or step.after >= terms.states
+            raise ContingentError.Model if step.observation < 0
             gathered.outcomes <- step.observation + 1 if step.observation >= gathered.outcomes else gathered.outcomes
             gathered.targets.push(step.after)
             gathered.observations.push(step.observation)
@@ -95,10 +95,10 @@ module ContingentModels:
                 gathered.probabilities.push(step.probability)
 
         # Asks what an action may lead to in a state.
-        def learn(gathered: mutable GatheredSteps&, state: i64, action: i64, terms: ModelTerms) -> void error[ModelError] can[PossibleSteps, Memory.Allocate, Abort.Panic]:
+        def learn(gathered: mutable GatheredSteps&, state: i64, action: i64, terms: ModelTerms) -> void error[ContingentError] can[PossibleSteps, Memory.Allocate, Abort.Panic]:
             _ = |gathered|
                 steps: darray[PossibleStep] = try PossibleSteps.steps(state, action)
-                raise ModelError.Model if not terms.noisy and steps.count != 1
+                raise ContingentError.Model if not terms.noisy and steps.count != 1
                 for step in steps |gathered|:
                     try add(gathered, step, terms)
             if terms.noisy:
@@ -118,8 +118,8 @@ module ContingentModels:
 
     public:
         # A model of steps that were gathered before. A search checks the numbers of each.
-        def of(terms: ModelTerms, steps: GatheredSteps&, leaves: view[f64]) -> ContingentModel error[ModelError] can[Memory.Allocate, Abort.Panic]:
-            raise ModelError.Model if terms.states < 1 or terms.actions < 1 or leaves.len.i64() != terms.states or not (terms.discount > 0.0 and terms.discount <= 1.0)
+        def of(terms: ModelTerms, steps: GatheredSteps&, leaves: view[f64]) -> ContingentModel error[ContingentError] can[Memory.Allocate, Abort.Panic]:
+            raise ContingentError.Model if terms.states < 1 or terms.actions < 1 or leaves.len.i64() != terms.states or not (terms.discount > 0.0 and terms.discount <= 1.0)
             region memory(4096)
             ends: darray[i64] @memory = steps.ends[:].clone()
             targets: darray[i64] @memory = steps.targets[:].clone()
@@ -130,8 +130,8 @@ module ContingentModels:
             ContingentModel{memory: move memory, terms: terms, outcomes: steps.outcomes, ends: ends[:], targets: targets[:], observations: observations[:], probabilities: probabilities[:], rewards: rewards[:], leaves: values[:]}
 
         # Asks for the steps of every action in every state, a state after another.
-        def made(terms: ModelTerms, leaves: view[f64]) -> ContingentModel error[ModelError] can[PossibleSteps, Memory.Allocate, Abort.Panic]:
-            raise ModelError.Model if terms.states < 1 or terms.actions < 1
+        def made(terms: ModelTerms, leaves: view[f64]) -> ContingentModel error[ContingentError] can[PossibleSteps, Memory.Allocate, Abort.Panic]:
+            raise ContingentError.Model if terms.states < 1 or terms.actions < 1
             gathered: GatheredSteps =
                 for state in 0..<terms.states |steps: mutable GatheredSteps = GatheredSteps{}| -> steps:
                     for action in 0..<terms.actions |steps|:
@@ -139,26 +139,38 @@ module ContingentModels:
             try of(terms, &gathered, leaves)
 
         # What to do first, or below 0 where the plan looks no step ahead, and what the plan is worth.
-        def decide(model: ContingentModel&, belief: view[f64], depth: i64, limits: SearchLimits) -> BranchDecision error[ModelError] can[Memory.Allocate, Abort.Panic]:
-            raise ModelError.Belief if belief.len.i64() != model.terms.states
+        def decide(model: ContingentModel&, belief: view[f64], depth: i64, limits: SearchLimits) -> BranchDecision error[ContingentError] can[Memory.Allocate, Abort.Panic]:
+            raise ContingentError.Belief if belief.len.i64() != model.terms.states
             catch decided(model, belief, depth, limits.steps):
                 decision: decision
                 error reason: raise refusal(reason)
 
         # The whole plan: its nodes from the root on, each after the one that it follows.
-        def plan(model: ContingentModel&, belief: view[f64], depth: i64, limits: SearchLimits) -> BranchPolicy error[ModelError] can[Memory.Allocate, Abort.Panic]:
-            raise ModelError.Belief if belief.len.i64() != model.terms.states
+        def plan(model: ContingentModel&, belief: view[f64], depth: i64, limits: SearchLimits) -> BranchPolicy error[ContingentError] can[Memory.Allocate, Abort.Panic]:
+            raise ContingentError.Belief if belief.len.i64() != model.terms.states
             catch planned(model, belief, depth, limits.steps):
                 policy: policy
                 error reason: raise refusal(reason)
 
+        # What to believe once an action was taken and an observation came, which has to have a chance.
+        def belief_after(model: ContingentModel&, belief: view[f64], action: i64, seen: i64) -> darray[f64] error[ContingentError] can[Memory.Allocate, Abort.Panic]:
+            raise ContingentError.Model if action < 0 or action >= model.terms.actions or seen < 0
+            raise ContingentError.Belief if belief.len.i64() != model.terms.states or (any weight in belief where not (weight >= 0.0 and weight - weight == 0.0))
+            # The search reads its numbers without a check of its own here.
+            _ = try decide(model, belief, 0, SearchLimits{})
+            rows: mutable darray[f64] = belief.clone()
+            rows.extend([0.0 for _ in belief])
+            catch BranchSearch::revise(model.terms.actions, action, seen, model.ends[:], model.targets[:], model.observations[:], model.probabilities[:], rows[:]):
+                _: rows[0:belief.len].clone()
+                error reason: raise refusal(reason)
+
         # What a plan does once these were observed one after another, or null where it has ended or did not foresee them.
-        def action_after(policy: BranchPolicy&, seen: view[i64]) -> i64? error[ModelError] can[Abort.Panic]:
+        def action_after(policy: BranchPolicy&, seen: view[i64]) -> i64? error[ContingentError] can[Abort.Panic]:
             ends: i64[1] = [seen.len.i64()]
             selected: mutable i64[1] = [Ended]
             catch BranchSearch::actions_after(policy, seen, ends[:], selected[:]):
                 _: selected[0] if selected[0] != Ended and selected[0] != Unforeseen else null
-                error _: raise ModelError.Histories
+                error _: raise ContingentError.Histories
 
 """
 A model as bytes, to be kept and opened again.
@@ -168,12 +180,12 @@ module ContingentModelImages:
         # "PLANFOR" with the format's number.
         const Format: i64 = 0x01524F464E414C50
 
-        def read(image: view[u8]) -> ContingentModel error[ModelError, SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+        def read(image: view[u8]) -> ContingentModel error[ContingentError, SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
             raise SavedLearnerError.Damaged if not LearnerBytes::undamaged(image)
             try read_whole(LearnerBytes::body(image))
 
         # The model that fills the bytes to their end.
-        def read_whole(body: view[u8]) -> ContingentModel error[ModelError, SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+        def read_whole(body: view[u8]) -> ContingentModel error[ContingentError, SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
             model, end =
                 place: mutable usize = 0
                 head: darray[i64] = try LearnerBytes::numbers_at(body, &place)

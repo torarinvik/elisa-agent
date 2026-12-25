@@ -11,7 +11,7 @@ error CreditError:
     # Numbers do not fit together, were never given, or are not what a rule may have.
     Malformed
 
-struct CaseTable:
+struct WrittenCases:
     places: mutable darray[i64]
     values: mutable darray[i64]
     proposals: mutable NumberRows
@@ -27,14 +27,14 @@ module Cases:
     public:
         const Nothing: i64 = -1
 
-        def empty() -> CaseTable can[Memory.Allocate]:
-            CaseTable{places: [], values: [], proposals: Rows::empty()}
+        def empty() -> WrittenCases can[Memory.Allocate]:
+            WrittenCases{places: [], values: [], proposals: Rows::empty()}
 
-        def count(cases: CaseTable&) -> i64:
+        def count(cases: WrittenCases&) -> i64:
             cases.places.count.i64()
 
         # Adds a case. `proposals` give for each way how many times the case bore it out.
-        def add(cases: mutable CaseTable&, place: i64, value: i64, proposals: view[i64]) -> void can[Memory.Allocate, Abort.Panic]:
+        def add(cases: mutable WrittenCases&, place: i64, value: i64, proposals: view[i64]) -> void can[Memory.Allocate, Abort.Panic]:
             requires proposals.len % 3 == 0
             _ = |cases|
                 row: darray[i64] =
@@ -46,13 +46,13 @@ module Cases:
             cases.places.push(place)
             cases.values.push(value)
 
-        def proposal(cases: CaseTable&, case: i64, number: i64) -> (way: i64, value: i64, fewer: i64) can[Abort.Panic]:
+        def proposal(cases: WrittenCases&, case: i64, number: i64) -> (way: i64, value: i64, fewer: i64) can[Abort.Panic]:
             start: i64 = Rows::start(&cases.proposals, case) + 3 * number
             (cases.proposals.values[start], cases.proposals.values[start + 1], cases.proposals.values[start + 2])
 
         # Whether every place and way was named and every value is a number of one.
-        def named(cases: CaseTable&, names: CreditNames&) -> bool can[Abort.Panic]:
-            places, ways = (Places::count(names), names.parts.ends.count.i64())
+        def named(cases: WrittenCases&, names: CreditNames&) -> bool can[Abort.Panic]:
+            places, ways = (TablePlaces::count(names), names.parts.ends.count.i64())
             return false if any place in cases.places where place < 1 or place >= places
             return false if any at in 0..<cases.proposals.values.count / 3 where cases.proposals.values[3 * at] < 0 or cases.proposals.values[3 * at] >= ways or cases.proposals.values[3 * at + 1] < 0
             true
@@ -88,7 +88,7 @@ module Writing:
                     proposal <- written.proposals[at]
 
         # Whether what is written for a case is right.
-        def right(written: mutable Written&, beliefs: Beliefs&, names: CreditNames&, rule: CreditRule&, cases: CaseTable&, case: i64, place: i64) -> bool can[Memory.Allocate, Abort.Panic]:
+        def right(written: mutable Written&, beliefs: Beliefs&, names: CreditNames&, rule: CreditRule&, cases: WrittenCases&, case: i64, place: i64) -> bool can[Memory.Allocate, Abort.Panic]:
             gather(written, beliefs, names, rule, place, Rows::row(&cases.proposals, case))
             value, _ = best(written)
             value == cases.values[case]

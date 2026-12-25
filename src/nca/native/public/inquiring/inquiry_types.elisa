@@ -1,0 +1,62 @@
+"""
+What learners that choose what to look at are told and tell (THEORY §54, §57): `inquirers.elisa` and `judged_wholes.elisa`.
+"""
+error InquiryError:
+    # Numbers do not fit together, or a rule is outside what it may be.
+    Malformed
+    # The program's world could not answer, or answered what no world may.
+    World
+    # What a learner would keep has no room.
+    TooLarge
+
+# What holds an action, or a part, good and bad.
+struct JudgementVotes:
+    good: f64
+    bad: f64
+
+struct InquiryWays:
+    # Weigh the sets of probes by their odds (§53.9).
+    odds: bool = false
+    # Take two probes up together where none helps alone (§54.13), and among equals the one that
+    # reads the fewest values (§54.15).
+    pairs: bool = false
+    coarsest: bool = false
+    # Keep only each action's cheapest set of probes whenever the actions are joined anew (§54.9).
+    sheds: bool = false
+    # Take turns for likenesses (§54.10), and hold joins until they are refuted beyond chance (§54.8).
+    alike: bool = false
+    steady: bool = false
+
+struct InquirySettings:
+    probes: usize
+    # The most probes a set reads.
+    largest: usize
+    # What a contradicted set keeps of its weight, and the price of a class.
+    keep: f64 = 0.0
+    price: f64 = 1.0
+    # The most probes to look at, and how many others are counted in full, or -1 for all.
+    limit: i64 = -1
+    shortlist: i64 = -1
+    # How many actions there are, numbered from 0, or -1 where the caller names them freely.
+    actions: i64 = -1
+    ways: InquiryWays = InquiryWays{}
+
+# What a learner begins with.
+struct InquiryStart:
+    # The probes that it looks at from the start.
+    view: darray[i64] = []
+    # A row for each turn, which names for every probe the one read in its place, the first each itself; or none.
+    turns: darray[i64] = []
+    # Guesses follow from it.
+    seed: u64 = 0
+
+# The actions that a world offers in a step, none once it has ended, and a row of readings for each, one after another.
+struct OfferedActions:
+    actions: darray[i64] = []
+    readings: darray[i64] = []
+
+# A world that offers actions, step after step, and says of the one taken whether it was good.
+effect InquiryWorld:
+    def offers(step: i64) -> OfferedActions error[InquiryError]
+    # `chosen` is a place among those offered.
+    def good(step: i64, chosen: usize) -> bool error[InquiryError]

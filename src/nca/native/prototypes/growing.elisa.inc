@@ -32,7 +32,7 @@ struct PrototypeGrowth:
     ends: mutable darray[i64] @memory
 
 # The cases with those of a category together, and the place of each category's first among them.
-struct GroupedCases:
+struct PrototypeCases:
     values: darray[f64]
     starts: darray[i64]
     width: usize
@@ -67,11 +67,11 @@ module PrototypeGrowing:
                     grouped[free[label].usize() * width + column] <- values[case * width + column]
                 free[label] <- free[label] + 1
 
-        def grouped(values: view[f64], width: usize, labels: view[i64], categories: i64) -> GroupedCases can[Memory.Allocate, Abort.Panic]:
+        def grouped(values: view[f64], width: usize, labels: view[i64], categories: i64) -> PrototypeCases can[Memory.Allocate, Abort.Panic]:
             starts: darray[i64] =
                 counts: darray[i64] = counted(labels, categories)
                 started(counts[:])
-            GroupedCases{values: together(values, width, labels, starts[:]), starts: starts, width: width}
+            PrototypeCases{values: together(values, width, labels, starts[:]), starts: starts, width: width}
 
         def alike(left: view[f64], right: view[f64]) -> bool can[Abort.Panic]:
             not (any column in 0..<left.len where left[column] != right[column])
@@ -95,7 +95,7 @@ module PrototypeGrowing:
             centers[:count * width].clone()
 
         # Fits a candidate and adds its prototypes.
-        def add_candidate(growth: mutable PrototypeGrowth&, cases: GroupedCases&, allowances: view[i64], steps: i64) -> void error[GrowthError] can[Memory.Allocate, Abort.Panic]:
+        def add_candidate(growth: mutable PrototypeGrowth&, cases: PrototypeCases&, allowances: view[i64], steps: i64) -> void error[GrowthError] can[Memory.Allocate, Abort.Panic]:
             _ = |growth|
                 first: usize = growth.prototypes.count
                 for category, allowance in allowances.enumerate() |growth|:
@@ -227,7 +227,7 @@ module PrototypeGrowing:
         def of_each(values: view[f64], width: usize, labels: view[i64], categories: i64, allowance: i64, steps: i64) -> darray[f64] error[GrowthError] can[Memory.Allocate, Abort.Panic]:
             raise GrowthError.Malformed if width == 0 or values.len != labels.len * width or allowance < 1 or steps < 0
             raise GrowthError.Malformed if (any label in labels where label < 0 or label >= categories) or not every_one(labels, categories)
-            cases: GroupedCases = grouped(values, width, labels, categories)
+            cases: PrototypeCases = grouped(values, width, labels, categories)
             for category in 0..<categories |prototypes: darray[f64] = []| -> prototypes:
                 centers: darray[f64] = try fitted(cases.values[cases.starts[category].usize() * width:cases.starts[category + 1].usize() * width], width, allowance, steps)
                 prototypes.extend(centers[:])
@@ -245,7 +245,7 @@ module PrototypeGrowing:
             raise GrowthError.Numeric if any value in values where value - value != 0.0
             growth: mutable PrototypeGrowth = opened()
             _ = |growth|
-                cases: GroupedCases = grouped(values, width, labels, categories)
+                cases: PrototypeCases = grouped(values, width, labels, categories)
                 allowances: mutable darray[i64] = [1 for _ in 0..<categories]
                 search: mutable AllowanceSearch = AllowanceSearch{states: Rows::empty(), found: Chains::empty(), waiting: []}
                 add_state(&search, allowances[:])

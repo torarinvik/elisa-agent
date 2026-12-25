@@ -6,38 +6,12 @@ Actions are numbered in the order they were first judged, whatever the caller na
 action that joined another is read through a turn of the probes and counted under the other's
 number. Without turns the judgements are counted as they were given.
 """
+include "../public/inquiring/inquiry_types.elisa"
 include "./relevance/store.elisa.inc"
 include "./probe_costs.elisa.inc"
 include "./turn_alignment.elisa.inc"
 include "./view_growth.elisa.inc"
 include "../planner/rows.elisa.inc"
-
-struct InquiryWays:
-    # Weigh the sets of probes by their odds (§53.9).
-    odds: bool
-    # Take two probes up together where none helps alone (§54.13), and among equals the one that
-    # reads the fewest values (§54.15).
-    pairs: bool
-    coarsest: bool
-    # Keep only each action's cheapest set of probes whenever the actions are joined anew (§54.9).
-    sheds: bool
-    # Take turns for likenesses (§54.10), and hold joins until they are refuted beyond chance (§54.8).
-    alike: bool
-    steady: bool
-
-struct InquirySettings:
-    probes: usize
-    # The most probes a set reads.
-    largest: usize
-    # What a contradicted set keeps of its weight, and the price of a class.
-    keep: f64
-    price: f64
-    # The most probes to look at, and how many others are counted in full, or -1 for all.
-    limit: i64
-    shortlist: i64
-    # How many actions there are, numbered from 0, or -1 where the caller names them freely.
-    actions: i64
-    ways: InquiryWays
 
 struct InquiryRows:
     # `probes` codes a judgement, the action's number and 1 where it was good.

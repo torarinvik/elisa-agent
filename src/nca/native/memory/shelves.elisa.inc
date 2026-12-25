@@ -45,7 +45,7 @@ struct Shelf:
     gone: mutable darray[i64]
 
 # What was asked for, and whether it is held already.
-struct Asked:
+struct AskedPages:
     number: i64
     held: bool
 
@@ -147,7 +147,7 @@ module Shelves:
             dismissed(shelf, expert_of(shelf, expert))
 
         # Ask for a block, or a part whose file stands, which then counts as held and as the one used last.
-        def asked(shelf: mutable Shelf&, name: view[u8]) -> Asked error[ShelfError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+        def asked(shelf: mutable Shelf&, name: view[u8]) -> AskedPages error[ShelfError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
             if number(shelf, name) < 0 and shelf.logged:
                 try (refreshed(shelf) can Global{Read,Write})
             found: i64 = number(shelf, name)
@@ -155,7 +155,7 @@ module Shelves:
             taken(shelf, found if found >= 0 else entered(shelf, Blocks, name))
 
         # Hold what the host has under a name already, as the one used last.
-        def kept(shelf: mutable Shelf&, name: view[u8]) -> Asked can[Abort.Panic, Memory.Allocate]:
+        def kept(shelf: mutable Shelf&, name: view[u8]) -> AskedPages can[Abort.Panic, Memory.Allocate]:
             found: i64 = number(shelf, name)
             taken(shelf, found if found >= 0 else entered(shelf, Blocks, name))
 
@@ -279,7 +279,7 @@ module Shelves:
             shelf.rows[expert].reads <- []
             KeyTables::removed(&shelf.names, expert)
 
-        def taken(shelf: mutable Shelf&, number: i64) -> Asked can[Abort.Panic, Memory.Allocate]:
+        def taken(shelf: mutable Shelf&, number: i64) -> AskedPages can[Abort.Panic, Memory.Allocate]:
             shelf.gone.clear()
             held: bool = |shelf|
                 row: i64 = PageLedgers::held_row(&shelf.held, 0, number)
@@ -289,7 +289,7 @@ module Shelves:
                     _ = PageLedgers::hold(&shelf.held, 0, number, 0)
                     shelf.loads <- shelf.loads + 1
                 row >= 0
-            while PageLedgers::exceeds(&shelf.held, -1, shelf.room) |shelf| -> Asked{number: number, held: held}:
+            while PageLedgers::exceeds(&shelf.held, -1, shelf.room) |shelf| -> AskedPages{number: number, held: held}:
                 shelf.gone.push(shelf.held.rows[shelf.held.held.first].address)
                 released(shelf, shelf.gone[shelf.gone.count - 1])
 

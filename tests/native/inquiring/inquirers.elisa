@@ -1,0 +1,125 @@
+"""
+Learners that find out what to look at, in a world of this program's own, with no Python in the process (THEORY §54, §57).
+Each run writes its steps, two numbers for a step: the action taken and whether it was good.
+"""
+include "inquiring/inquirers.elisa"
+include "inquiring/judged_wholes.elisa"
+
+extern write(file: i32, bytes: void&, count: usize) -> isize
+
+const Probes: i64 = 6
+const Offers: i64 = 3
+const Steps: usize = 150
+
+# SplitMix64's finaliser, the hash that the readings come from.
+def mixed(state: u64) -> u64:
+    shaken: u64 =
+        stirred: u64 =
+            moved: u64 = state + 0x9E3779B97F4A7C15
+            (moved ^ (moved >> 30)) * 0xBF58476D1CE4E5B9
+        (stirred ^ (stirred >> 27)) * 0x94D049BB133111EB
+    shaken ^ (shaken >> 31)
+
+def reading(step: i64, offer: i64, probe: i64) -> i64:
+    (mixed((step * 1000003 + offer * 101 + probe).u64()) % 4).i64()
+
+def is_good(step: i64, offer: i64) -> bool:
+    reading(step, offer, 1) < 2 or (offer == 2 and reading(step, offer, 3) == reading(step, offer, 4))
+
+def situation(step: i64, offer: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+    [reading(step, offer, probe) for probe in 0..<Probes]
+
+# Ends after a step.
+handler static Hashed(end: i64) for InquiryWorld:
+    def offers(step: i64) -> OfferedActions error[InquiryError]:
+        return OfferedActions{} if step >= end
+        OfferedActions{actions: [offer for offer in 0..<Offers], readings: [reading(step, offer, probe) for offer in 0..<Offers for probe in 0..<Probes]}
+
+    def good(step: i64, chosen: usize) -> bool error[InquiryError]:
+        is_good(step, chosen.i64())
+
+def told(numbers: view[i64]) -> void can[Abort.Panic]:
+    _ = write(1, &numbers[0], numbers.len * 8) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+
+def ran(learner: mutable InquiryLearner&, first: i64, most: usize) -> darray[JudgedStep] error[InquiryError] can[Memory.Allocate, Abort.Panic]:
+    can InquiryWorld with Hashed(400):
+        return try Inquirers::run(learner, first, most)
+
+# A run whose learner is saved and opened again half way.
+def interrupted(settings: InquirySettings, seed: u64) -> darray[JudgedStep] error[InquiryError] can[Memory.Allocate, Abort.Panic]:
+    image, before =
+        learner: mutable InquiryLearner = try Inquirers::opened(settings, InquiryStart{seed: seed})
+        steps: darray[JudgedStep] = try ran(&learner, 0, Steps / 2)
+        (InquirerImages::saved(&learner), steps)
+    opened: mutable InquiryLearner = get InquirerImages::opened(image[:]) else raise InquiryError.World
+    [...before, ...try ran(&opened, (Steps / 2).i64(), Steps - Steps / 2)]
+
+def runs() -> i32 error[InquiryError] can[Memory.Allocate, Abort.Panic]:
+    for settings in [InquirySettings{probes: 6, largest: 1}, InquirySettings{probes: 6, largest: 2, price: 0.5, limit: 2, ways: InquiryWays{pairs: true, coarsest: true}}]:
+        for seed in 0..<5:
+            numbers: darray[i64] =
+                steps: darray[JudgedStep] = try interrupted(settings, seed.u64())
+                [number for step in steps for number in [step.action, 1 if step.good else 0]]
+            told(numbers[:])
+    0
+
+# After the world's end the learner looks at what matters, and judges by that alone as it does by the whole.
+def looks() -> i32 error[InquiryError] can[Memory.Allocate, Abort.Panic]:
+    learner: mutable InquiryLearner = try Inquirers::opened(InquirySettings{probes: 6, largest: 2}, InquiryStart{seed: 3})
+    return 11 if (try ran(&learner, 0, 1000)).count != 400
+    return 12 if not (any probe in Inquirers::view_of(&learner) where probe == 1)
+    for step in 500..<540 |learner|:
+        by_whole, by_looks = |learner|
+            whole: darray[i64] = situation(step, 1)
+            looked: darray[i64] = [whole[probe] for probe in Inquirers::looks(&learner, 1)]
+            (try Inquirers::votes(&learner, whole[:], 1), try Inquirers::votes_looked(&learner, looked[:], 1))
+        return 13 if by_whole.good != by_looks.good or by_whole.bad != by_looks.bad
+        return 14 if (by_whole.good > by_whole.bad) != is_good(step, 1)
+    _ =
+        offers: ProbeOffers = Inquirers::offers(&learner)
+        return 15 if offers.offers.count != 6 or (any offer in offers.offers where offer > offers.left)
+    never: i64[6] = [-1, -1, -1, -1, -1, -1]
+    0 if (try Inquirers::unmet(&learner, never[:], 1, 1)) == 6 else 16
+
+# One learner serves both parts of a whole. A part is good where its reading is 1.
+handler static Pairs(learner: mutable InquiryLearner&, parts: view[i64]) for JudgedParts:
+    def votes(part: usize) -> JudgementVotes error[PartError]:
+        try Inquirers::votes(learner, parts[part:part + 1], 0) else raise PartError.Refused
+
+    def unmet(part: usize) -> i64 error[PartError]:
+        (try Inquirers::unmet(learner, parts[part:part + 1], 0, 1) else raise PartError.Refused).i64()
+
+    def judge(part: usize, good: bool) -> void error[PartError]:
+        _ = try Inquirers::judged(learner, parts[part:part + 1], 0, good) else raise PartError.Refused
+
+    def same(part: usize, other: usize) -> bool error[PartError]:
+        parts[part] == parts[other]
+
+def studied(learner: mutable InquiryLearner&, parts: view[i64], right: usize) -> darray[AgainstWhole] error[PartError] can[Memory.Allocate, Abort.Panic]:
+    names: i64[6] = [0, 1, 0, 1, 0, 1]
+    ends: i64[3] = [2, 4, 6]
+    wholes: LaidWholes = LaidWholes{names: names[:], ends: ends[:]}
+    can JudgedParts with Pairs(learner, parts):
+        try Wholes::study(wholes, right)
+        return try Wholes::against(wholes)
+
+def wholes() -> i32 error[InquiryError] can[Memory.Allocate, Abort.Panic]:
+    against: darray[AgainstWhole] =
+        learner: mutable InquiryLearner = try Inquirers::opened(InquirySettings{probes: 1, largest: 1}, InquiryStart{view: [0]})
+        parts: i64[6] = [1, 2, 1, 1, 0, 1]
+        try studied(&learner, parts[:], 1) else raise InquiryError.World
+    0 if against[0].parts == 1 and against[1].parts == 0 and against[2].parts == 1 and against[1].weight < 0.0 else 31
+
+def refuses() -> i32 error[InquiryError] can[Memory.Allocate, Abort.Panic]:
+    catch Inquirers::opened(InquirySettings{probes: 2, largest: 1, keep: 1.0}, InquiryStart{}):
+        _: 41
+        error reason: 0 if reason == InquiryError.Malformed else 42
+
+def and_then(status: i32, check: fn() -> i32 error[InquiryError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]) -> i32 can[Memory.Allocate, Abort.Panic]:
+    return status if status != 0
+    catch check():
+        found: found
+        error _: 51
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    0.i32().and_then(runs).and_then(looks).and_then(wholes).and_then(refuses)

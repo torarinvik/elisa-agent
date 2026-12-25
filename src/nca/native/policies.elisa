@@ -1,21 +1,21 @@
 """Policies of refining: when to stop, what to refine next and which policies to declare safe (THEORY §17.6, §22.4)."""
-include "./policies/certifying.elisa.inc"
+include "./public/evidence/safe_policies.elisa"
 include "./policies/python_runs.elisa.inc"
 
 def open_stopping(target: f64, weight: f64, width: f64, by_charge: bool) -> StoppingRule error[PolicyError] can[Memory.Allocate]:
     try Stopping::opened(StoppingWay{target: target, weight: weight, width: width, by_charge: by_charge})
 
 # Audits as two numbers each: how many cases were answered and how many wrong.
-def audits_of(numbers: view[i64]) -> darray[Audit] error[PolicyError] can[Memory.Allocate, Abort.Panic]:
+def audits_of(numbers: view[i64]) -> darray[PolicyAudit] error[PolicyError] can[Memory.Allocate, Abort.Panic]:
     raise PolicyError.Malformed if numbers.len % 2 != 0
-    [Audit{answered: numbers[2 * audit], wrong: numbers[2 * audit + 1]} for audit in 0..<numbers.len / 2]
+    [PolicyAudit{answered: numbers[2 * audit], wrong: numbers[2 * audit + 1]} for audit in 0..<numbers.len / 2]
 
 def declare_safe(audits: view[i64], order: view[i64], level: f64, tolerance: f64) -> i64 error[PolicyError] can[Memory.Allocate, Abort.Panic]:
-    held: darray[Audit] = try audits_of(audits)
+    held: darray[PolicyAudit] = try audits_of(audits)
     try Certifying::declared(held[:], order, level, tolerance)
 
 def order_audits(audits: view[i64], level: f64) -> darray[i64] error[PolicyError] can[Memory.Allocate, Abort.Panic]:
-    held: darray[Audit] = try audits_of(audits)
+    held: darray[PolicyAudit] = try audits_of(audits)
     try Certifying::ordered(held[:], level)
 
 export pymodule policies:

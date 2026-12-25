@@ -173,13 +173,13 @@ module AskingBookInterface:
 
         def arrive(unsure: uintptr, rules: uintptr, book: uintptr, place: i64, number: i64, later: i64, chances: view[f64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if unsure == 0 or rules == 0 or book == 0
-            catch UnsureInquiries::arrive(Handles::at[UnsureInquiry](unsure), Handles::at[AskingLearning](rules), Handles::at[AskingBook](book), ServedAsking{place: place, asking: number, later: later}, chances):
+            catch UnsureInquiries::arrive(Handles::at[UnsureInquiry](unsure), Handles::at[AskingLearning](rules), Handles::at[AskingBook](book), FollowedAsking{place: place, asking: number, later: later}, chances):
                 _: Success
                 error reason: asking(reason)
 
         def end(unsure: uintptr, rules: uintptr, book: uintptr, place: i64, number: i64, later: i64, paid: f64) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if unsure == 0 or rules == 0 or book == 0
-            catch UnsureInquiries::end(Handles::at[UnsureInquiry](unsure), Handles::at[AskingLearning](rules), Handles::at[AskingBook](book), ServedAsking{place: place, asking: number, later: later}, paid):
+            catch UnsureInquiries::end(Handles::at[UnsureInquiry](unsure), Handles::at[AskingLearning](rules), Handles::at[AskingBook](book), FollowedAsking{place: place, asking: number, later: later}, paid):
                 _: Success
                 error reason: asking(reason)
 

@@ -92,6 +92,4 @@ def where_to_look(belief: Sequence[float], values: Mapping[A, Sequence[float]], 
 
 def after(belief: Sequence[float], look: Look, outcome: int) -> tuple[float, ...]:
     """The belief once a look has shown an outcome."""
-    left = array("d", bytes(8 * len(belief)))
-    _asked("after_look", array("d", belief), array("d", (chances[outcome] for chances in look.chances)), left)
-    return tuple(left)
+    return tuple(_asked("after_look", array("d", belief), array("d", (chances[outcome] for chances in look.chances))))

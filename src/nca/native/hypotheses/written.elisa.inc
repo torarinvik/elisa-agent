@@ -48,12 +48,12 @@ module WrittenHypotheses:
 
         def take_rule(book: mutable HypothesisBook&, rule: i64, tests: view[i64], outcomes: view[i64]) -> i64 error[WrittenError] can[Memory.Allocate, Abort.Panic]:
             if rule < book.refuting.count.i64():
-                catch Hypotheses::same(book, rule, tests, outcomes):
+                catch KeptHypotheses::same(book, rule, tests, outcomes):
                     same:
                         raise WrittenError.Another if not same
                         return rule
                     error _: raise WrittenError.Malformed
-            catch Hypotheses::propose(book, tests, outcomes):
+            catch KeptHypotheses::propose(book, tests, outcomes):
                 number: number
                 error _: raise WrittenError.Malformed
 
@@ -82,7 +82,7 @@ module WrittenHypotheses:
             if entry.name >= 0:
                 raise WrittenError.Malformed if WordTables::count(&values.names) != book.refuting.count.i64()
                 return try take_rule(book, interned(values, WrittenKind.Name, part(&entry, entry.name.usize())[:]), tests[:], outcomes[:])
-            catch Hypotheses::show(book, tests[0], outcomes[0]):
+            catch KeptHypotheses::show(book, tests[0], outcomes[0]):
                 kept:
                     raise WrittenError.Another if kept != outcomes[0]
                     -1

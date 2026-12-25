@@ -1,7 +1,7 @@
 """
 Runs of refining and open items as a Python caller holds them, read for the policies.
 """
-include "./stopping.elisa.inc"
+include "../public/decoding/stopping_rules.elisa"
 include "../credit/values.elisa.inc"
 
 extern PyFloat_AsDouble(value: py::Object) -> f64

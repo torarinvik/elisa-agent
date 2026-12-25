@@ -1,5 +1,5 @@
 """
-Hypotheses, each a rule that foretells the outcomes of tests, and what tests showed (THEORY §65.3, §87.4 to §87.6).
+KeptHypotheses, each a rule that foretells the outcomes of tests, and what tests showed (THEORY §65.3, §87.4 to §87.6).
 
 Tests, outcomes and rules have numbers from 0. A rule is refuted by the first test shown whose outcome it denies, and stays
 so. Tests are weighed over the open rules, all alike likely.
@@ -28,7 +28,7 @@ struct HypothesisBook:
     # The address of the entry that is kept next.
     following: mutable i64
 
-module Hypotheses:
+module KeptHypotheses:
     private:
         const Bound: i64 = 2147483648
 

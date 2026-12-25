@@ -222,7 +222,7 @@ handler static CallersBooks(asked: DecidingObjects) for AskerBooks:
         try PythonMethods::told(asked.promise, "holds", share) else raise AskingError.Stopped
 
 handler static CallersRecords(asked: RecordingObjects) for AskerRecords:
-    def noted(served: ServedAsking, before: f64, after: f64) -> void error[AskingError]:
+    def noted(served: FollowedAsking, before: f64, after: f64) -> void error[AskingError]:
         try PythonMethods::noted(asked, before, after) else raise AskingError.Stopped
 
     def judged(place: i64, chance: f64, paid: f64) -> void error[AskingError]:
@@ -242,7 +242,7 @@ handler static CallersTrust(trust: py::Object, passed: py::Object, said: py::Obj
 module PythonWorths:
     private:
         # The numbers of things are the caller's here, and the inquiry goes by their places.
-        const Unnumbered: ServedAsking = ServedAsking{place: 0, asking: 0, later: 0}
+        const Unnumbered: FollowedAsking = FollowedAsking{place: 0, asking: 0, later: 0}
 
         def stand(caller: py::Object, place: py::Object, chance: f64) -> AskingStand error[AskerError]:
             AskingStand{place: try PythonAskers::place(caller, place), chance: chance, stated: chance}

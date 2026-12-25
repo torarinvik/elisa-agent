@@ -22,7 +22,7 @@ forgets the way. `searched` is 1 if it searched.
 Waypoint counts learn from ways, each the states passed from first to last, without those two. `waypoints_most` gives
 the states passed by at least a share of the ways, each with the mean of the steps that these had left.
 """
-include "../../acting/followed_ways.elisa.inc"
+include "../../public/acting/followed_ways.elisa"
 
 module WayInterface:
     private:
@@ -31,9 +31,19 @@ module WayInterface:
         const Small: i32 = 87
         const Nowhere: i32 = 284
 
-        handler static CalledPredictions(entry: void&, context: uintptr) for WayCaller:
-            def predicted(state: i64, act: i64, leads: mutable view[i64]) -> i64:
-                entry.call_as[fn(uintptr, i64, i64, mutable i64&) -> i64](context, state, act, &leads[0]) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+        def told(entry: void&, context: uintptr, state: i64, act: i64) -> Prediction error[WayError] can[Abort.Panic]:
+            leads: mutable i64[1] = [-1]
+            answer: i64 = entry.call_as[fn(uintptr, i64, i64, mutable i64&) -> i64](context, state, act, &leads[0]) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+            raise WayError.Stopped if answer < 0
+            match answer:
+                0: Prediction.Goes(leads[0])
+                1: Prediction.Unknown
+                2: Prediction.Arrives
+                _: raise WayError.Malformed
+
+        handler static CalledPredictions(entry: void&, context: uintptr) for Predictions:
+            def predicted(state: i64, act: i64) -> Prediction error[WayError]:
+                try told(entry, context, state, act)
 
         def status(reason: WayError) -> i32:
             match reason:
@@ -42,42 +52,37 @@ module WayInterface:
                 WayError.CallsSpent: 91
                 WayError.StatesSpent: 285
 
-        def shortest_way(entry: void&, context: uintptr, initial: i64, actions: i64, most_calls: i64, most_states: i64) -> FoundWay error[WayError] can[Memory.Allocate, Abort.Panic]:
-            can WayCaller with CalledPredictions(entry, context):
-                try Ways::shortest(initial, actions, most_calls, most_states)
+        def shortest_way(entry: void&, context: uintptr, initial: i64, actions: i64, limits: WayLimits) -> FoundWay? error[WayError] can[Memory.Allocate, Abort.Panic]:
+            can Predictions with CalledPredictions(entry, context):
+                try Ways::shortest(initial, actions, limits)
 
-        def way_through(entry: void&, context: uintptr, initial: i64, actions: i64, waypoints: view[i64], estimates: view[f64], reach: i64, most_calls: i64) -> FoundWay error[WayError] can[Memory.Allocate, Abort.Panic]:
-            can WayCaller with CalledPredictions(entry, context):
-                try Ways::through(initial, actions, waypoints, estimates, reach, most_calls)
+        def way_through(entry: void&, context: uintptr, initial: i64, actions: i64, waypoints: view[i64], estimates: view[f64], reach: i64, most_calls: i64) -> FoundWay? error[WayError] can[Memory.Allocate, Abort.Panic]:
+            can Predictions with CalledPredictions(entry, context):
+                try Ways::through(initial, actions, waypoints, estimates, reach, WayLimits{calls: most_calls})
 
-        def copied(way: FoundWay&, states: mutable view[i64], acts: mutable view[i64], count: mutable view[usize]) -> i32 can[Abort.Panic]:
-            return Nowhere if not way.found
+        def copied(found: FoundWay?, states: mutable view[i64], acts: mutable view[i64], count: mutable view[usize]) -> i32 can[Abort.Panic]:
+            way: FoundWay = get found else return Nowhere
             count[0] <- way.acts.count
             return Small if acts.len < way.acts.count or states.len < way.acts.count
             for place, act in way.acts.enumerate() |states, acts| -> Success:
                 states[place] <- way.states[place]
                 acts[place] <- act
 
-        def next_action(followed: mutable FollowedWay&, entry: void&, context: uintptr, state: i64, actions: i64, most_calls: i64, most_states: i64, act: mutable view[i64], searched: mutable view[u32]) -> i32 error[WayError] can[Memory.Allocate, Abort.Panic]:
-            searched[0] <- 0 if FollowedWays::matched(followed, state) else 1
-            if searched[0] != 0:
-                way: FoundWay = try shortest_way(entry, context, state, actions, most_calls, most_states)
-                return Nowhere if not way.found
-                FollowedWays::follow(followed, &way)
-            act[0] <- followed.acts[followed.next]
-            Success
+        def next_step(followed: mutable FollowedWay&, entry: void&, context: uintptr, state: i64, actions: i64, limits: WayLimits) -> FollowedStep? error[WayError] can[Memory.Allocate, Abort.Panic]:
+            can Predictions with CalledPredictions(entry, context):
+                try FollowedWays::next(followed, state, actions, limits)
 
     public:
         def shortest(predicted: uintptr, context: uintptr, initial: i64, actions: i64, most_calls: i64, most_states: i64, states: mutable view[i64], acts: mutable view[i64], count: mutable view[usize]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if predicted == 0 or count.len != 1
-            catch shortest_way((predicted.cast[void&] can Unsafe.PointerCast), context, initial, actions, most_calls, most_states):
-                way: copied(&way, states, acts, count)
+            catch shortest_way((predicted.cast[void&] can Unsafe.PointerCast), context, initial, actions, WayLimits{calls: most_calls, states: most_states}):
+                way: copied(way, states, acts, count)
                 error reason: status(reason)
 
         def through(predicted: uintptr, context: uintptr, initial: i64, actions: i64, waypoints: view[i64], estimates: view[f64], reach: i64, most_calls: i64, states: mutable view[i64], acts: mutable view[i64], count: mutable view[usize]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if predicted == 0 or count.len != 1
             catch way_through((predicted.cast[void&] can Unsafe.PointerCast), context, initial, actions, waypoints, estimates, reach, most_calls):
-                way: copied(&way, states, acts, count)
+                way: copied(way, states, acts, count)
                 error reason: status(reason)
 
         def open_follower(handle: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
@@ -94,9 +99,15 @@ module WayInterface:
 
         def next(handle: uintptr, predicted: uintptr, context: uintptr, state: i64, actions: i64, most_calls: i64, most_states: i64, act: mutable view[i64], searched: mutable view[u32]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if handle == 0 or predicted == 0 or act.len != 1 or searched.len != 1
-            catch next_action(Handles::at[FollowedWay](handle), (predicted.cast[void&] can Unsafe.PointerCast), context, state, actions, most_calls, most_states, act, searched):
-                told: told
-                error reason: status(reason)
+            searched[0] <- 1
+            step: FollowedStep =
+                found: FollowedStep? = catch next_step(Handles::at[FollowedWay](handle), (predicted.cast[void&] can Unsafe.PointerCast), context, state, actions, WayLimits{calls: most_calls, states: most_states}):
+                    step: step
+                    error reason: return status(reason)
+                get found else return Nowhere
+            act[0] <- step.act
+            searched[0] <- 1 if step.searched else 0
+            Success
 
         def open_waypoints(handle: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if handle.len != 1

@@ -80,7 +80,7 @@ module PriorPartition:
         def summed(rows: ReadRows, automaton: Automaton, selected: view[i64]) -> PartitionWeights? can[Memory.Allocate, Abort.Panic]:
             states: i64 = automaton.final.len.i64()
             split, table =
-                columns: SymbolColumns = Columns::prepared(automaton.alphabet, selected.len)
+                columns: SymbolColumns = SelectionColumns::prepared(automaton.alphabet, selected.len)
                 for index, symbol in selected.enumerate() |split: SplitWeight = begun(automaton), table: mutable darray[f64] = [UNREACHABLE for _ in 0..<(2 * states)], before: StateRun = StateRun{first: states, last: -1}, active: mutable darray[i64] = [0 for _ in automaton.alphabet]| -> (split, table):
                     return PartitionWeights{chosen: UNREACHABLE, others: UNREACHABLE} if ended(split)
                     k: i64 = index.i64()
@@ -88,7 +88,7 @@ module PriorPartition:
                     for state in before.first..<(before.last + 1) |table|:
                         table[((k + 1) % 2) * states + state] <- UNREACHABLE
                     before <- split.others
-                    split <- get read(rows, automaton, k, Columns::column(&columns, symbol), split, table[:], (k % 2) * states, ((k + 1) % 2) * states, active[:]) else return null
+                    split <- get read(rows, automaton, k, SelectionColumns::column(&columns, symbol), split, table[:], (k % 2) * states, ((k + 1) % 2) * states, active[:]) else return null
             finished(automaton, split, table[:], (selected.len.i64() % 2) * states)
 
 # The same weights with every position's masses kept, so that a later reading is summed from the first position that
@@ -128,9 +128,9 @@ module IncrementalPartition:
         def updated(rows: ReadRows, automaton: Automaton, selected: view[i64], tables: PartitionTables, start: i64) -> PartitionWeights? can[Memory.Allocate, Abort.Panic]:
             states: i64 = automaton.final.len.i64()
             split: SplitWeight =
-                columns: SymbolColumns = Columns::prepared(automaton.alphabet, selected.len - start.usize())
+                columns: SymbolColumns = SelectionColumns::prepared(automaton.alphabet, selected.len - start.usize())
                 for k in start..<selected.len.i64() |split: SplitWeight = known_before(tables, start), active: mutable darray[i64] = [0 for _ in automaton.alphabet]| -> split:
                     clear_row(tables, k + 1, states)
-                    split <- get PriorPartition::read(rows, automaton, k, Columns::column(&columns, selected[k]), split, tables.others, k * states, (k + 1) * states, active[:]) else return null
+                    split <- get PriorPartition::read(rows, automaton, k, SelectionColumns::column(&columns, selected[k]), split, tables.others, k * states, (k + 1) * states, active[:]) else return null
                     put(tables, k + 1, split)
             PriorPartition::finished(automaton, split, tables.others, selected.len.i64() * states)

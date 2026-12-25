@@ -8,7 +8,7 @@ adds most, or -1 where none adds more than it costs: their chances follow one an
 each one's. `look_after` writes the belief once a look has shown an outcome, from the outcome's chance in each world, and
 answers 92 where it had none.
 """
-include "../../acting/looking.elisa.inc"
+include "../../acting/laid_looks.elisa.inc"
 
 module LookingInterface:
     private:
@@ -40,15 +40,17 @@ module LookingInterface:
 
         def best_look(belief: view[f64], worths: view[f64], chances: view[f64], outcomes: view[i64], prices: view[f64], opportunities: i64, look: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
             return Shape if look.len != 1
-            look[0] <- catch Looking::chosen(belief, worths, chances, outcomes, prices, opportunities):
+            look[0] <- catch LaidLooks::chosen(belief, worths, chances, outcomes, prices, opportunities):
                 found: found
                 error reason: return status(reason)
             Success
 
         def look_after(belief: view[f64], chances: view[f64], left: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic]:
-            catch Looking::after(belief, chances, left):
-                _: Success
-                error reason: status(reason)
+            return Shape if left.len != belief.len
+            left[:] <- catch Looking::after(belief, chances):
+                found: found
+                error reason: return status(reason)
+            Success
 
 export fn elisa_agent_action_best(belief: view[f64], worths: view[f64], act: mutable view[i64], worth: mutable view[f64]) -> i32 = LookingInterface::best_action
 export fn elisa_agent_look_gain(belief: view[f64], worths: view[f64], chances: view[f64], price: f64, opportunities: i64, gain: mutable view[f64]) -> i32 = LookingInterface::look_gain

@@ -103,7 +103,7 @@ module PythonChoices:
             try number(amount)
 
     public:
-        def among(caller: py::Object, chooser: i64, offers: view[WaitingOffer], worths: view[f64]) -> Promotion error[NumberingError] can[Abort.Panic]:
+        def among(caller: py::Object, chooser: i64, offers: view[WaitingOffer], worths: view[f64]) -> EarlierAsking error[NumberingError] can[Abort.Panic]:
             names: py::Object = get PyList_New(0) else raise NumberingError.Raised
             defer block:
                 Py_DecRef(names)
@@ -114,10 +114,10 @@ module PythonChoices:
             said: py::Object = try weighed(caller, chooser, names, amounts)
             defer block:
                 Py_DecRef(said)
-            return Promotion{place: null} if Py_IsNone(said) != 0
+            return EarlierAsking{place: null} if Py_IsNone(said) != 0
             place: i64 = try PythonValues::whole(try PythonValues::item(said, 1))
             raise NumberingError.Malformed if place < 0 or place >= offers.len.i64()
-            Promotion{place: place, proposal: try appended((try held(caller, ChoiceHeld.Proposals)), (try PythonValues::item(said, 0)))}
+            EarlierAsking{place: place, proposal: try appended((try held(caller, ChoiceHeld.Proposals)), (try PythonValues::item(said, 0)))}
 
         def covers(caller: py::Object, proposal: i64) -> bool error[NumberingError]:
             said: py::Object = try explored(caller, proposal, "covers")
@@ -175,8 +175,8 @@ module PythonChoices:
                 _ = try appended(askings, own)
 
 # `usual` is what the chooser that is told of a payment knows of others.
-handler static PromotedInPython(caller: py::Object, usual: PayBook&) for Promotions:
-    def among(chooser: i64, offers: view[WaitingOffer], worths: view[f64]) -> Promotion error[ChoiceError]:
+handler static PromotedInPython(caller: py::Object, usual: PayBook&) for EarlierAskings:
+    def among(chooser: i64, offers: view[WaitingOffer], worths: view[f64]) -> EarlierAsking error[ChoiceError]:
         catch PythonChoices::among(caller, chooser, offers, worths):
             promotion: promotion
             error _: raise ChoiceError.Stopped

@@ -1,9 +1,13 @@
 """
 Choosing among actions that change what several entities have, each of which has a floor (THEORY §90.4, §90.5). An action
 counts by the total of the levels it leaves and by its shortfall: how far, in all, it leaves entities below their floors.
+
+    weighed: FlooredActions = Floors::weighed(levels[:], floors[:], 1.0e-9)
+    action: usize = Floors::chosen(&weighed)
 """
 include "estimation/exact_sum.elisa"
 
+# What each action leaves in all, and how far below the floors.
 struct FlooredActions:
     totals: mutable darray[f64]
     shortfalls: mutable darray[f64]
@@ -15,6 +19,19 @@ module Floors:
             actions.shortfalls[place] < actions.shortfalls[best] or (actions.shortfalls[place] == actions.shortfalls[best] and actions.totals[place] > actions.totals[best])
 
     public:
+        # `levels` has a row for each action with what it leaves each entity, and negative infinity is no floor.
+        def weighed(levels: view[f64], floors: view[f64], slack: f64) -> FlooredActions can[Memory.Allocate, Abort.Panic]:
+            requires floors.len > 0 and levels.len > 0 and levels.len % floors.len == 0
+            for action in 0..<levels.len / floors.len |actions: FlooredActions = FlooredActions{totals: [], shortfalls: []}| -> actions:
+                row: view[f64] = levels[action * floors.len:(action + 1) * floors.len]
+                actions.totals.push(ExactSum::of(row))
+                actions.shortfalls.push(shortfall(row, floors, slack))
+
+        # What an action counts for where each unit of shortfall costs a price.
+        def priced(actions: FlooredActions&, action: usize, price: f64) -> f64 can[Abort.Panic]:
+            requires action < actions.totals.count and actions.totals.count == actions.shortfalls.count
+            actions.totals[action] - price * actions.shortfalls[action]
+
         # How far levels fall below the floors in all, not counting falls within the slack.
         def shortfall(levels: view[f64], floors: view[f64], slack: f64) -> f64 can[Memory.Allocate, Abort.Panic]:
             requires levels.len == floors.len

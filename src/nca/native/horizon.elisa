@@ -7,7 +7,19 @@ def judge(context: i64, best: f64, values: view[f64], rate: f64, losses: mutable
     try AdaptiveHorizon::judge(context, best, values, rate, losses)
 
 include "./planning_parts/python_horizon.elisa.inc"
-include "./planning_parts/learned_depths.elisa.inc"
+include "./public/planning/learned_depths.elisa"
+
+def learned_depths(depths: view[i64], costs: view[f64], rate: f64, settle: i64, check: i64) -> LearnedDepths error[HorizonError] can[Memory.Allocate, Abort.Panic]:
+    try LearningDepths::opened(depths, costs, DepthRule{rate: rate, settle: settle, check: check})
+
+# How many choices were made in a context.
+def made(learned: LearnedDepths&, context: i64) -> i64 error[HorizonError] can[Memory.Allocate, Abort.Panic]:
+    (try LearningDepths::state(learned, context)).made
+
+# The loss learned for each depth in a context, -1 for none.
+def losses(learned: LearnedDepths&, context: i64) -> darray[f64] error[HorizonError] can[Memory.Allocate, Abort.Panic]:
+    record: DepthRecord = try LearningDepths::state(learned, context)
+    record.losses.clone()
 
 export pymodule horizon:
     class HorizonEpisode = HorizonEpisode
@@ -17,8 +29,9 @@ export pymodule horizon:
     fn run
     fn judge
     class LearnedDepths = LearnedDepths
-    fn learned_depths = LearningDepths::opened
+    fn learned_depths
     fn resume = LearningDepths::resumed
     fn choose = LearningDepths::chosen
     fn judged = LearningDepths::judged
-    fn state = LearningDepths::state
+    fn made
+    fn losses

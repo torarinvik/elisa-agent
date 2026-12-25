@@ -16,7 +16,7 @@ struct CreditLearner:
     rule: CreditRule
     names: mutable CreditNames @memory
     beliefs: mutable Beliefs @memory
-    cases: mutable CaseTable @memory
+    cases: mutable WrittenCases @memory
     # The trusts to choose from, and the groups met and the cases held when one was last chosen.
     trusts: darray[f64] @memory
     fitted_groups: mutable i64
@@ -58,7 +58,7 @@ module CreditLearning:
                 good.resize(0)
                 every.resize(0)
                 _ = |good, every|
-                    group: i64 = Places::group(&learner.names, learner.cases.places[case])
+                    group: i64 = TablePlaces::group(&learner.names, learner.cases.places[case])
                     for proposal in 0..<Rows::size(&learner.cases.proposals, case) / 3 |good, every|:
                         way, value, fewer = Cases::proposal(&learner.cases, case, proposal)
                         belief: f64 = Believing::anywhere(&learner.beliefs, &learner.names, &learner.rule, way, fewer, group, trust)
@@ -94,7 +94,7 @@ module CreditLearning:
         # Names places, each by the places that it lies in, the nearest first, which may be among those named here.
         def add_places(learner: mutable CreditLearner&, wider: view[i64], ends: view[i64]) -> void error[CreditError] can[Memory.Allocate, Abort.Panic]:
             raise CreditError.Malformed if (ends[ends.len - 1] if ends.len > 0 else 0) != wider.len.i64()
-            raise CreditError.Malformed if any wide in wider where wide < 0 or wide >= Places::count(&learner.names) + ends.len.i64()
+            raise CreditError.Malformed if any wide in wider where wide < 0 or wide >= TablePlaces::count(&learner.names) + ends.len.i64()
             raise CreditError.Malformed if any place in 0..<ends.len where ends[place] < (ends[place - 1] if place > 0 else 0)
             for place, end in ends.enumerate() |learner|:
                 Rows::add(&learner.names.wider, wider[(ends[place - 1] if place > 0 else 0):end])
@@ -113,7 +113,7 @@ module CreditLearning:
 
         # Forgets the names given after the first places, ways and parts, of which nothing was learned or taken.
         def forget(learner: mutable CreditLearner&, places: i64, ways: i64, parts: i64) -> void error[CreditError] can[Memory.Allocate, Abort.Panic]:
-            raise CreditError.Malformed if places < 1 or places > Places::count(&learner.names) or ways < 0 or ways > learner.names.parts.ends.count.i64() or parts < 0 or parts > learner.names.slots.count.i64()
+            raise CreditError.Malformed if places < 1 or places > TablePlaces::count(&learner.names) or ways < 0 or ways > learner.names.parts.ends.count.i64() or parts < 0 or parts > learner.names.slots.count.i64()
             cut(&learner.names.wider, places)
             cut(&learner.names.parts, ways)
             learner.names.slots.resize(parts.usize())
@@ -125,7 +125,7 @@ module CreditLearning:
 
         # Whether a place and a way were named.
         def named(learner: CreditLearner&, place: i64, way: i64) -> bool:
-            place >= 0 and place < Places::count(&learner.names) and way >= 0 and way < learner.names.parts.ends.count.i64()
+            place >= 0 and place < TablePlaces::count(&learner.names) and way >= 0 and way < learner.names.parts.ends.count.i64()
 
         # The first of the proposals that write the value believed most, or -1.
         def written(learner: CreditLearner&, place: i64, proposals: view[i64]) -> i64 can[Memory.Allocate, Abort.Panic]:
@@ -136,7 +136,7 @@ module CreditLearning:
             proposal
 
         # Adds cases and shares all credit anew.
-        def learn(learner: mutable CreditLearner&, cases: CaseTable&) -> void error[CreditError] can[Memory.Allocate, Abort.Panic]:
+        def learn(learner: mutable CreditLearner&, cases: WrittenCases&) -> void error[CreditError] can[Memory.Allocate, Abort.Panic]:
             raise CreditError.Malformed if not Cases::named(cases, &learner.names)
             for case, place in cases.places.enumerate() |learner|:
                 learner.cases.places.push(place)

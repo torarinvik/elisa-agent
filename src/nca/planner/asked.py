@@ -22,7 +22,8 @@ class Asked(Generic[S]):
         "Malformed": "need moves, at least one step left, states that the model leads to, finite nonnegative sureness "
                      "and weights of no less than nought with a positive total",
         "Unbounded": "move values must be finite",
-        "Impossible": "no goal weighed gives the moves seen a chance"}
+        "Impossible": "no goal weighed gives the moves seen a chance",
+        "Exceeded": "there are more states, moves or steps than can be counted"}
 
     def __init__(self, models: Sequence[Model[S, Any]], actions: Sequence[Any],
                  value: Callable[..., float] | None = None, goals: Sequence[Any] = ()) -> None:

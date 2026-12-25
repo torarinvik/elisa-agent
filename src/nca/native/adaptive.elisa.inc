@@ -73,16 +73,6 @@ module AdaptivePlanning:
                 remaining
             budget - remaining
 
-        def visit(depths: view[i64], costs: view[f64], rate: f64, settle: i64, period: i64, visits: i64, loss: mutable view[f64], belief: view[f64], reflex: i64, budget: i64, actions: i64, outcomes: i64, ends: view[i64], targets: view[i64], observations: view[i64], chances: view[f64], rewards: view[f64], leaves: view[f64], discount: f64) -> AdaptiveVisit error[AdaptiveError] can[Memory.Allocate, Abort.Panic]:
-            depth: i64 = AdaptiveHorizon::choose(depths, costs, loss, visits, settle, period)
-            result: BranchOptions = try evaluate(actions, outcomes, ends, targets, observations, chances, rewards, leaves, belief, depth, budget, discount, depth == depths[depths.len - 1] and depth > 0)
-            extra: i64 =
-                if depth == depths[depths.len - 1] and depth > 0:
-                    try audit(depths, result.values[0:result.values.count], result.decision.worth, rate, reflex, budget - result.decision.steps, actions, outcomes, ends, targets, observations, chances, rewards, leaves, belief, discount, loss)
-                else:
-                    0
-            AdaptiveVisit{depth: depth, action: reflex if depth == 0 else result.decision.action, value: result.decision.worth, charged: result.decision.steps + extra}
-
         def draw_edge(row: i64, draw: f64, ends: view[i64], chances: view[f64]) -> i64 can[Abort.Panic]:
             if ends.len == 0:
                 row
@@ -143,6 +133,18 @@ module AdaptivePlanning:
     public:
         permission Interaction:
             includes Feedback
+
+        # Chooses how far to look, plans, and after the deepest look learns what each other depth would have lost. `loss` is
+        # the row of the context and changes last. A reflex is taken without a look.
+        def visit(depths: view[i64], costs: view[f64], rate: f64, settle: i64, period: i64, visits: i64, loss: mutable view[f64], belief: view[f64], reflex: i64, budget: i64, actions: i64, outcomes: i64, ends: view[i64], targets: view[i64], observations: view[i64], chances: view[f64], rewards: view[f64], leaves: view[f64], discount: f64) -> AdaptiveVisit error[AdaptiveError] can[Memory.Allocate, Abort.Panic]:
+            depth: i64 = AdaptiveHorizon::choose(depths, costs, loss, visits, settle, period)
+            result: BranchOptions = try evaluate(actions, outcomes, ends, targets, observations, chances, rewards, leaves, belief, depth, budget, discount, depth == depths[depths.len - 1] and depth > 0)
+            extra: i64 =
+                if depth == depths[depths.len - 1] and depth > 0:
+                    try audit(depths, result.values[0:result.values.count], result.decision.worth, rate, reflex, budget - result.decision.steps, actions, outcomes, ends, targets, observations, chances, rewards, leaves, belief, discount, loss)
+                else:
+                    0
+            AdaptiveVisit{depth: depth, action: reflex if depth == 0 else result.decision.action, value: result.decision.worth, charged: result.decision.steps + extra}
 
         # Each visit chooses a horizon and plans from the supplied belief.
         # A deepest visit also measures all shallower choices at the

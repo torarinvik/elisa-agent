@@ -18,28 +18,28 @@ struct Wondering:
 module Wonderings:
     public:
         def opened(rule: WonderingRule) -> Wondering error[ThinkingError] can[Memory.Allocate]:
-            Wondering{hypotheses: Hypotheses::opened(), state: try WonderingSteps::begun(rule)}
+            Wondering{hypotheses: KeptHypotheses::opened(), state: try WonderingSteps::begun(rule)}
 
         # Takes in what a test showed. False where it showed another outcome before, which stays.
         def show(wondering: mutable Wondering&, test: i64, outcome: i64) -> bool error[ThinkingError] can[Memory.Allocate, Abort.Panic]:
-            catch Hypotheses::show(&wondering.hypotheses, test, outcome):
+            catch KeptHypotheses::show(&wondering.hypotheses, test, outcome):
                 kept: kept == outcome
                 error _: raise ThinkingError.Rule
 
         # Takes in a rule and gives its number, also where a test shown denies it.
         def propose(wondering: mutable Wondering&, rule: ProposedRule) -> i64 error[ThinkingError] can[Memory.Allocate, Abort.Panic]:
-            catch Hypotheses::propose(&wondering.hypotheses, rule.tests[:], rule.outcomes[:]):
+            catch KeptHypotheses::propose(&wondering.hypotheses, rule.tests[:], rule.outcomes[:]):
                 number: number
                 error _: raise ThinkingError.Rule
 
         # The outcome that a test showed, or null.
         def shown(wondering: Wondering&, test: i64) -> i64? can[Abort.Panic]:
-            outcome: i64 = Hypotheses::shown_outcome(&wondering.hypotheses, test)
+            outcome: i64 = KeptHypotheses::shown_outcome(&wondering.hypotheses, test)
             outcome if outcome >= 0 else null
 
         # The rules that no test shown denies.
         def open_rules(wondering: Wondering&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            Hypotheses::open_rules(&wondering.hypotheses)
+            KeptHypotheses::open_rules(&wondering.hypotheses)
 
         # The tests that showed another outcome than was kept for them.
         def changed(wondering: Wondering&) -> darray[i64] can[Memory.Allocate]:
@@ -82,7 +82,7 @@ module WonderingImages:
             wondering.state.changed <- try LearnerBytes::numbers_at(body, &place)
             wondering.state.refused <- try LearnerBytes::numbers_at(body, &place)
             for test in wondering.state.refused.clone() |wondering|:
-                catch Hypotheses::refuse(&wondering.hypotheses, test):
+                catch KeptHypotheses::refuse(&wondering.hypotheses, test):
                     _: continue
                     error _: raise SavedLearnerError.Damaged
             place

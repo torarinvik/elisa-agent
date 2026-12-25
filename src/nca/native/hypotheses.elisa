@@ -3,14 +3,14 @@ include "./hypotheses/python_wondering.elisa.inc"
 
 def next_test(book: HypothesisBook&, caller: py::Object, tests: py::Object) -> i64 error[NumberingError] can[Memory.Allocate, Abort.Panic]:
     numbers: darray[i64] = try PythonHypotheses::numbers(caller, KeepingHeld.Tests, tests)
-    Hypotheses::next_test(book, numbers[:])
+    KeptHypotheses::next_test(book, numbers[:])
 
 def gains(book: HypothesisBook&, caller: py::Object, wanted: py::Object, tests: py::Object) -> darray[f64] error[NumberingError] can[Memory.Allocate, Abort.Panic]:
     numbers: darray[i64] = try PythonHypotheses::numbers(caller, KeepingHeld.Tests, tests)
-    Hypotheses::gains(book, (try PythonHypotheses::test_number(caller, wanted)), numbers[:])
+    KeptHypotheses::gains(book, (try PythonHypotheses::test_number(caller, wanted)), numbers[:])
 
 def was_shown(book: HypothesisBook&, caller: py::Object, test: py::Object) -> bool error[NumberingError] can[Abort.Panic]:
-    Hypotheses::shown_outcome(book, (try PythonHypotheses::test_number(caller, test))) >= 0
+    KeptHypotheses::shown_outcome(book, (try PythonHypotheses::test_number(caller, test))) >= 0
 
 # The place of the test worth more than an answer now, or -1.
 def choose_test(book: HypothesisBook&, caller: py::Object, wanted: py::Object, tests: py::Object, now: f64, opportunities: f64, risk_limit: f64, ask: py::Object) -> i64 error[TestingError] can[Memory.Allocate, Abort.Panic]:
@@ -27,11 +27,11 @@ def choose_test(book: HypothesisBook&, caller: py::Object, wanted: py::Object, t
             error _: raise TestingError.Stopped
     can TestPricing with AskedTests(tests):
         can OfferWeighing with WeighedInPython(ask, WeighingRule{opportunities: opportunities, risk_limit: risk_limit}):
-            return try Testing::chosen(book, wanted_number, numbers[:], now)
+            return try HypothesisTesting::chosen(book, wanted_number, numbers[:], now)
 
 export pymodule hypotheses:
     class HypothesisBook = HypothesisBook
-    fn open_book = Hypotheses::opened
+    fn open_book = KeptHypotheses::opened
     fn read_entries = PythonHypotheses::read
     fn show = PythonHypotheses::show
     fn propose = PythonHypotheses::propose
@@ -40,7 +40,7 @@ export pymodule hypotheses:
     fn give_rules = PythonHypotheses::rules
     fn give_foretold = PythonHypotheses::foretold
     fn refuse_test = PythonHypotheses::refuse_test
-    fn refuting = Hypotheses::refuting
+    fn refuting = KeptHypotheses::refuting
     fn was_shown
     fn next_test
     fn gains

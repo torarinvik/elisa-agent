@@ -1,5 +1,5 @@
 """
-The C interface of the policies of refining (THEORY §17.6, §22.4, `policies/`).
+The C interface of the policies of refining (THEORY §17.6, §22.4).
 
 `stopping_open` learns when to stop from `ends.len` runs of refining. Run r has the states up to `ends[r]` in `states`, says
 in `answered[r]` with 1 or 0 whether it answered, and cost `costs[r]`. A state is stopped at where the runs that came
@@ -14,7 +14,7 @@ not: with a chance of at least 1 - `level` all of these are wrong on at most `to
 fixed without these audits; `policies_order` gives one by others, the surest first.
 """
 include "../handles.elisa.inc"
-include "../../policies/certifying.elisa.inc"
+include "../../public/evidence/safe_policies.elisa"
 
 struct ElisaAgentRefiningState layout(c):
     bound: f64
@@ -40,8 +40,8 @@ module PolicyInterface:
         def state_of(state: ElisaAgentRefiningState) -> RefiningState:
             RefiningState{bound: state.bound, open_charge: state.open_charge, cost: state.cost}
 
-        def audits_of(audits: view[ElisaAgentAudit]) -> darray[Audit] can[Memory.Allocate, Abort.Panic]:
-            [Audit{answered: audit.answered, wrong: audit.wrong} for audit in audits]
+        def audits_of(audits: view[ElisaAgentAudit]) -> darray[PolicyAudit] can[Memory.Allocate, Abort.Panic]:
+            [PolicyAudit{answered: audit.answered, wrong: audit.wrong} for audit in audits]
 
     public:
         def open(way: ElisaAgentStoppingWay&, states: view[ElisaAgentRefiningState], ends: view[i64], answered: view[f64], costs: view[f64], rule: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
@@ -68,7 +68,7 @@ module PolicyInterface:
 
         def declare(audits: view[ElisaAgentAudit], order: view[i64], level: f64, tolerance: f64, safe: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
             return Shape if safe.len != 1
-            held: darray[Audit] = audits_of(audits)
+            held: darray[PolicyAudit] = audits_of(audits)
             catch Certifying::declared(held[:], order, level, tolerance):
                 count:
                     safe[0] <- count
@@ -77,7 +77,7 @@ module PolicyInterface:
 
         def order(audits: view[ElisaAgentAudit], level: f64, order: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
             return Shape if order.len != audits.len
-            held: darray[Audit] = audits_of(audits)
+            held: darray[PolicyAudit] = audits_of(audits)
             catch Certifying::ordered(held[:], level):
                 places:
                     order[0:places.len] <- places

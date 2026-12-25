@@ -55,7 +55,7 @@ module CreditImage:
 
         def fill_names(names: mutable CreditNames&, body: view[u8], place: mutable usize&, parted: bool) -> void error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
             try LearnerRows::fill_rows(&names.wider, body, place)
-            raise SavedLearnerError.Damaged if names.wider.ends.count == 0 or names.wider.ends[0] != 0 or (any wide in names.wider.values where wide < 0 or wide >= Places::count(names))
+            raise SavedLearnerError.Damaged if names.wider.ends.count == 0 or names.wider.ends[0] != 0 or (any wide in names.wider.values where wide < 0 or wide >= TablePlaces::count(names))
             try LearnerRows::fill_rows(&names.parts, body, place)
             try LearnerRows::fill_numbers(&names.slots, body, place)
             raise SavedLearnerError.Damaged if any part in names.parts.values where part < 0 or part >= names.slots.count.i64()
@@ -63,7 +63,7 @@ module CreditImage:
             try LearnerRows::fill_reals(&names.first, body, place)
             raise SavedLearnerError.Damaged if names.first.count != (names.slots.count if parted else names.parts.ends.count) or not parted and names.slots.count > 0
 
-        def fill_cases(cases: mutable CaseTable&, body: view[u8], place: mutable usize&, names: CreditNames&) -> void error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+        def fill_cases(cases: mutable WrittenCases&, body: view[u8], place: mutable usize&, names: CreditNames&) -> void error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
             try LearnerRows::fill_numbers(&cases.places, body, place)
             try LearnerRows::fill_numbers(&cases.values, body, place)
             try LearnerRows::fill_rows(&cases.proposals, body, place)
@@ -78,14 +78,14 @@ module CreditImage:
                 shares: darray[i64] = try LearnerBytes::numbers_at(body, place)
                 raise SavedLearnerError.Damaged if ways.count != places.count or shares.count != places.count
                 for at, share in shares.enumerate() |table|:
-                    raise SavedLearnerError.Damaged if places[at] < 0 or places[at] >= Places::count(names) or ways[at] < 0 or ways[at] >= names.parts.ends.count.i64()
+                    raise SavedLearnerError.Damaged if places[at] < 0 or places[at] >= TablePlaces::count(names) or ways[at] < 0 or ways[at] >= names.parts.ends.count.i64()
                     raise SavedLearnerError.Damaged if Credits::entry(table, places[at], ways[at]) >= 0
                     Credits::add_share(table, places[at], ways[at], learner_number(share.u64()))
             seen: darray[i64] = try LearnerBytes::numbers_at(body, place)
             counts: darray[i64] = try LearnerBytes::numbers_at(body, place)
             raise SavedLearnerError.Damaged if counts.count != seen.count
             for at, count in counts.enumerate() |table|:
-                raise SavedLearnerError.Damaged if seen[at] < 0 or seen[at] >= Places::count(names) or Credits::seen_entry(table, seen[at]) >= 0
+                raise SavedLearnerError.Damaged if seen[at] < 0 or seen[at] >= TablePlaces::count(names) or Credits::seen_entry(table, seen[at]) >= 0
                 Credits::add_count(table, seen[at], learner_number(count.u64()))
 
     public:

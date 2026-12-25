@@ -5,7 +5,7 @@ keeps its spelling in the whole.
 include "../public/learned/objects.elisa"
 include "../public/combined_experts.elisa"
 
-module Spellings:
+module ProgramSpellings:
     public:
         def text(text: sview) -> CanonicalValue error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
             catch CanonicalValues::text(text):

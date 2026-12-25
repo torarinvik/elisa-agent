@@ -35,10 +35,10 @@ module KeptReaders:
     public:
         def opened(class_arities: view[i64], slack: f64, automaton: Automaton?) -> KeptReader error[DecodingError] can[Memory.Allocate, Abort.Panic]:
             region memory(4096)
-            KeptReader{memory: move memory, state: try Readings::opened(try Readings::rule(class_arities, slack), try listed(automaton))}
+            KeptReader{memory: move memory, state: try TermReadings::opened(try TermReadings::rule(class_arities, slack), try listed(automaton))}
 
         def read(kept: mutable KeptReader&, scores: view[f64], ranks: view[f64], classes: mutable view[i64]) -> bool error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            try Readings::read(&kept.state, scores, ranks, classes)
+            try TermReadings::read(&kept.state, scores, ranks, classes)
 
         def correction(order: view[i64], slack: f64, automaton: Automaton?) -> KeptCorrection error[DecodingError] can[Memory.Allocate, Abort.Panic]:
             region memory(4096)

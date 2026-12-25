@@ -1,0 +1,149 @@
+"""
+Plans, choices, watched goals and learned values in small worlds, with no Python in the process (THEORY §90, §92). It writes what
+it finds as numbers of 64 bits, question after question, for a comparison with the same written in Python.
+"""
+include "acting/meaningful_choices.elisa"
+include "acting/watching.elisa"
+include "acting/path_values.elisa"
+
+extern write(descriptor: i32, data: f64&, bytes: usize) -> isize
+
+const Worlds: i64 = 24
+const Goals: i64 = 3
+const Steps: i64 = 4
+
+# A world of a few states, where every move leads to one state or two. The test has the same rule.
+struct SmallWorld:
+    number: i64
+    states: i64
+    moves: i64
+
+def world_of(number: i64) -> SmallWorld:
+    SmallWorld{number: number, states: 3 + number % 5, moves: 1 + number % 3}
+
+def led(world: SmallWorld, state: i64, action: i64) -> darray[PossibleOutcome] can[Memory.Allocate]:
+    first: i64 = (3 * state + 2 * action + world.number) % world.states
+    second: i64 = (state + action + 1) % world.states
+    chance: f64 = (1 + (state + 2 * action + world.number) % 4).f64() / 5.0
+    return [PossibleOutcome{state: first, chance: 1.0}] if first == second
+    [PossibleOutcome{state: first, chance: chance}, PossibleOutcome{state: second, chance: 1.0 - chance}]
+
+def valued(world: SmallWorld, goal: i64, state: i64) -> f64:
+    ((5 * goal + 3 * state + world.number) % 7).f64() / 7.0 - 0.3
+
+handler static Small(world: SmallWorld) for ActingWorld:
+    def outcomes(state: i64, action: i64) -> darray[PossibleOutcome] error[ActingError]:
+        led(world, state, action)
+
+    def worth(goal: i64, state: i64) -> f64 error[ActingError]:
+        valued(world, goal, state)
+
+# Others who act turn a move into the next one, and an entity believes that its moves lead where they do in another world.
+handler static Shared(own: SmallWorld) for EntityWorlds:
+    def outcomes(world: PossibleWorld, state: i64, action: i64?) -> darray[PossibleOutcome] error[ActingError]:
+        move_taken: i64 = get action else own.moves
+        match world:
+            PossibleWorld.Alone: led(own, state, move_taken)
+            PossibleWorld.Among: led(own, state, move_taken + 1)
+            PossibleWorld.Believed: led(SmallWorld{number: own.number + 1, states: own.states, moves: own.moves}, state, move_taken)
+
+    def worth(goal: i64, state: i64) -> f64 error[ActingError]:
+        valued(own, goal, state)
+
+def told(numbers: view[f64]) -> void can[Abort.Panic]:
+    requires numbers.len > 0
+    _ = write(1, &numbers[0], 8 * numbers.len)
+
+def plans(world: SmallWorld) -> void error[ActingError] can[Memory.Allocate, Abort.Panic]:
+    can ActingWorld with Small(world):
+        _ =
+            ahead: mutable Prospects = try Prospecting::opened(Goals, world.moves, world.number % 2 == 1)
+            for goal in 0..<Goals |ahead|:
+                found: f64[2] = [try Prospecting::worth(&ahead, goal, 0, Steps), (try Prospecting::chosen(&ahead, goal, 0, Steps)).f64()]
+                told(found[:])
+        within: darray[i64] =
+            rows: mutable AskedRows = try AskedWorlds::empty(world.moves)
+            try AskedWorlds::reached(&rows, 0, 2)
+        told([state.f64() for state in within][:])
+
+def watched(world: SmallWorld) -> void error[ActingError] can[Memory.Allocate, Abort.Panic]:
+    priors: f64[Goals] = [0.2, 0.5, 0.3]
+    can ActingWorld with Small(world):
+        goals: mutable WatchedGoals = try Watchers::opened(priors[:], world.moves, 2.5, world.number % 2 == 0)
+        for step in 0..<Steps |goals|:
+            try Watchers::seen(&goals, step % world.states, step % world.moves, Steps - step)
+        told(Watchers::weights(&goals)[:])
+        told((try Watchers::expected(&goals, 1, 2))[:])
+        kept: darray[f64] = Watchers::weights(&goals)
+        try Watchers::afresh(&goals)
+        told(Watchers::weights(&goals)[:])
+        try Watchers::afresh(&goals, kept[:])
+        told(Watchers::weights(&goals)[:])
+
+def choices(world: SmallWorld) -> void error[ActingError] can[Memory.Allocate, Abort.Panic]:
+    weights: f64[Goals] = [1.0, 2.0, 0.5]
+    can EntityWorlds with Shared(world):
+        parts: f64[6] =
+            choice: ChoiceParts = try MeaningfulChoices::measured(ChoiceQuestion{start: 0, steps: 3, moves: world.moves}, weights[:])
+            [choice.reached, choice.best, choice.secured, choice.understood, choice.free, choice.default]
+        told(parts[:])
+
+# The cares learned from two paths, and what they say of these.
+def learned(world: SmallWorld, terms: PathTerms) -> darray[f64] error[ActingError] can[ActingWorld, Memory.Allocate, Abort.Panic]:
+    states: i64[7] = [place * 2 % world.states for place in 0..<7]
+    actions: i64[6] = [place * place % world.moves for place in 0..<6]
+    paths: SeenPath[2] = [SeenPath{states: states[0:5], actions: actions[0:4]}, SeenPath{states: states[4:7], actions: actions[4:6]}]
+    try told_of(paths[:], terms)
+
+def told_of(paths: view[SeenPath], terms: PathTerms) -> darray[f64] error[ActingError] can[ActingWorld, Memory.Allocate, Abort.Panic]:
+    cares: darray[f64] = try PathValues::learned(paths, Goals, terms)
+    told(cares[:])
+    try judged(paths, cares[:], terms)
+    cares
+
+# What the cares say of the paths that they were learned from.
+def judged(paths: view[SeenPath], cares: view[f64], terms: PathTerms) -> void error[ActingError] can[ActingWorld, Memory.Allocate, Abort.Panic]:
+    chance: f64[1] =
+        found: PathLikelihood = try PathValues::judged(paths, cares, terms)
+        told(found.slope[:])
+        [found.log_chance]
+    told(chance[:])
+
+def foreseen(cares: view[f64], terms: PathTerms) -> void error[ActingError] can[ActingWorld, Memory.Allocate, Abort.Panic]:
+    ahead: ForeseenPath = try PathValues::foreseen(cares, 0, 3, terms)
+    told(ahead.chances[:])
+    told(ahead.worths[:])
+
+def values(world: SmallWorld) -> void error[ActingError] can[Memory.Allocate, Abort.Panic]:
+    terms: PathTerms = PathTerms{moves: world.moves, spread: 2.0, rounds: 5}
+    can ActingWorld with Small(world):
+        cares: darray[f64] = try learned(world, terms)
+        try foreseen(cares[:], terms)
+
+# A move that the world does not have is refused, and so are no paths at all.
+def refuses(paths: view[SeenPath], world: SmallWorld) -> bool can[Memory.Allocate, Abort.Panic]:
+    can ActingWorld with Small(world):
+        catch PathValues::learned(paths, Goals, PathTerms{moves: world.moves}):
+            _: return false
+            error reason: return reason == ActingError.Malformed
+
+def refused(world: SmallWorld) -> bool can[Memory.Allocate, Abort.Panic]:
+    states: i64[2] = [0, 1]
+    actions: i64[1] = [world.moves]
+    paths: SeenPath[1] = [SeenPath{states: states[:], actions: actions[:]}]
+    refuses(paths[:], world) and refuses(paths[0:0], world)
+
+def all_of(world: SmallWorld) -> void error[ActingError] can[Memory.Allocate, Abort.Panic]:
+    try plans(world)
+    try watched(world)
+    try choices(world)
+    try values(world)
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    for number in 0..<Worlds:
+        world: SmallWorld = world_of(number)
+        return 1 if not refused(world)
+        catch all_of(world):
+            _: pass
+            error _: return 2
+    0

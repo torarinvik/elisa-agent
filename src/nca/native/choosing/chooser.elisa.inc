@@ -70,17 +70,17 @@ module ChooserPromotions:
 
     public:
         # Which expert to ask first, by what each is worth so.
-        def among(books: mutable ChooserBooks&, worths: view[f64], offers: view[WaitingOffer]) -> Promotion can[Memory.Allocate, Memory.Release, Abort.Panic]:
+        def among(books: mutable ChooserBooks&, worths: view[f64], offers: view[WaitingOffer]) -> EarlierAsking can[Memory.Allocate, Memory.Release, Abort.Panic]:
             place: i64 = forward(books, worths, offers) if books.terms.explores else -1
-            Promotion{place: place, proposal: books.proposals.count.i64() - 1} if place >= 0 else Promotion{place: null}
+            EarlierAsking{place: place, proposal: books.proposals.count.i64() - 1} if place >= 0 else EarlierAsking{place: null}
 
         def paid(books: mutable ChooserBooks&, proposal: i64, share: f64, saved: f64, cost: f64) -> void can[Abort.Panic]:
             payment: f64 = PayBooks::found_worth(&books.pay, share, saved, cost, books.terms.opportunities)
             forward: ForwardTurn = books.proposals[proposal]
             Allowances::paid(&books.allowance, forward.gap, forward.worth, forward.shares[:], payment)
 
-handler static PromotedByBooks(books: mutable ChooserBooks&) for Promotions:
-    def among(chooser: i64, offers: view[WaitingOffer], worths: view[f64]) -> Promotion error[ChoiceError]:
+handler static PromotedByBooks(books: mutable ChooserBooks&) for EarlierAskings:
+    def among(chooser: i64, offers: view[WaitingOffer], worths: view[f64]) -> EarlierAsking error[ChoiceError]:
         ChooserPromotions::among(books, worths, offers)
 
     def covers(proposal: i64) -> bool error[ChoiceError]:
@@ -147,19 +147,19 @@ module StepChoosers:
     private:
         # The books refuse nothing, so that these never fail.
         def led(books: mutable ChooserBooks&, step: mutable ChoiceStep&, situation: i64, offers: view[WaitingOffer], limit: usize) -> void can[Memory.Allocate, Memory.Release, Abort.Panic]:
-            can Promotions with PromotedByBooks(books):
+            can EarlierAskings with PromotedByBooks(books):
                 catch ChoiceSteps::led(step, 0, situation, offers, limit, step.askings.count.i64() - 1 if step.askings.count > 0 else null):
                     _: return
                     error _: return
 
         def asked_next(books: mutable ChooserBooks&, step: mutable ChoiceStep&) -> i64 can[Memory.Allocate, Memory.Release, Abort.Panic]:
-            can Promotions with PromotedByBooks(books):
+            can EarlierAskings with PromotedByBooks(books):
                 catch ChoiceSteps::asked_next(step):
                     asking: return get asking else -1
                     error _: return -1
 
         def settled(books: mutable ChooserBooks&, step: ChoiceStep&, paid: f64, out: bool) -> void can[Abort.Panic]:
-            can Promotions with PromotedByBooks(books):
+            can EarlierAskings with PromotedByBooks(books):
                 catch ChoiceSteps::judged(step, paid, out):
                     _: return
                     error _: return
