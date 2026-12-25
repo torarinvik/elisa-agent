@@ -133,7 +133,7 @@ module BuildMarks:
             told: darray[u8]? =
                 product: darray[u8] = BuildPlaces::compiled_product(tools)
                 told_files(product[:].sview(), words, source)
-            told if told is not null else told_files(tools.compiler[:].sview(), words, source)
+            get told else told_files(tools.compiler[:].sview(), words, source)
 
         def told_files(program: sview, words: view[darray[u8]], source: sview) -> darray[u8]? can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
             told: ToldProgram =
