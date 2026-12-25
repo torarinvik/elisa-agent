@@ -1,0 +1,13 @@
+"""What looking ahead (`looking_ahead.elisa`) asks of the program. The actions open at a level are numbered from 0."""
+
+error AheadError:
+    # The program can't go on.
+    Stopped
+
+effect SituationsAhead:
+    # Whether an action open at a level is ruled out.
+    def ruled_out(level: usize, action: usize) -> bool error[AheadError]
+    # Makes what follows an action the situation of the next level, or gives false where that cannot be said.
+    def follow(level: usize, action: usize) -> bool error[AheadError]
+    # How many actions are open at a level.
+    def options(level: usize) -> usize error[AheadError]

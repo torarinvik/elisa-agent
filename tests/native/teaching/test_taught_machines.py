@@ -1,5 +1,5 @@
 """Elisa programs teach machines by takeover, keep them, learn on from bytes, mend the parts of a machine (§52), and learn them from answers
-to sequences (§51)."""
+to sequences (§51). They also pass skills along a chain (§81) and regulate when keys may change (§86)."""
 from __future__ import annotations
 
 import os
@@ -14,7 +14,7 @@ HERE = Path(__file__).parent
 
 
 @pytest.mark.parametrize("level", ("-O0", "-O2"))
-@pytest.mark.parametrize("source", ("taught", "amended", "questioned"))
+@pytest.mark.parametrize("source", ("taught", "amended", "questioned", "passed", "regulated"))
 def test_machines_are_taught_and_kept_without_python(tmp_path: Path, source: str, level: str) -> None:
     compiler, runtime = os.environ.get("ELISA_STAGE1"), os.environ.get("ELISA_RUNTIME_OBJ")
     if not compiler or not runtime:

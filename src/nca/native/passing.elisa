@@ -1,26 +1,30 @@
 """Looking ahead (THEORY §56) and passing a skill along a chain of learners (THEORY §81), for a Python caller."""
+include "std:ordering.elisa"
 include "./passing/python_passing.elisa.inc"
 
 # How many steps the only action at the first level lasts. `caller` is as `AheadHeld` says.
 def lasts(caller: py::Object, depth: i64) -> i64 error[AheadError] can[Memory.Allocate, Abort.Panic]:
-    can AheadCaller with AheadPython(caller):
-        return try LookingAhead::lasts(0, depth)
+    can SituationsAhead with AheadPython(caller):
+        return (try LookingAhead::lasts(0, max(depth, 0).usize())).i64()
 
 # The places of the actions at the first level that last longest.
 def furthest(caller: py::Object, count: i64, depth: i64) -> darray[i64] error[AheadError] can[Memory.Allocate, Abort.Panic]:
-    can AheadCaller with AheadPython(caller):
-        return try LookingAhead::furthest(count, depth)
+    can SituationsAhead with AheadPython(caller):
+        kept: darray[usize] = try LookingAhead::furthest(max(count, 0).usize(), max(depth, 0).usize())
+        return [action.i64() for action in kept]
 
 # The runs played and paid, and the lessons kept and dropped. `caller` is as `LessonHeld` says.
 def teach_to_count(caller: py::Object, count: i64, limit: i64) -> darray[i64] error[PassingError] can[Memory.Allocate]:
-    can LessonCaller with LessonsPython(caller):
-        told: CountedLessons = try Passing::taught(count, limit)
-        return [told.played, told.paid, told.kept, told.dropped]
+    raise PassingError.Malformed if count < 1 or limit < 1
+    can LessonRuns with LessonsPython(caller):
+        told: CountedLessons = try Passing::taught(count.usize(), limit.usize())
+        return [told.played.i64(), told.paid.i64(), told.kept.i64(), told.dropped.i64()]
 
 # Adds so many learners to a list that has the first teacher.
 def teach_chain(taught_by: py::Object, learners: py::Object, links: i64) -> void error[PassingError]:
-    can PupilCaller with PupilsPython(taught_by, learners):
-        try Passing::chained(links)
+    raise PassingError.Malformed if links < 0
+    can ChainedPupils with PupilsPython(taught_by, learners):
+        try Passing::chained(links.usize())
 
 def numbers_of(ratio: Ratio) -> darray[i64] can[Memory.Allocate]:
     [ratio.over, ratio.under]

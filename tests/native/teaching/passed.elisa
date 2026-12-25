@@ -1,0 +1,76 @@
+"""
+Teaches to a count of paid runs and along a chain, without Python in the process. The exit code names the first thing that is not as
+it should be.
+"""
+include "teaching/passing_on.elisa"
+
+# Every third run of the teacher fails. The pupil keeps the numbers of the runs that its lessons are from.
+handler static Practice(kept: mutable darray[usize]&, runs: mutable usize&, patience: usize) for LessonRuns:
+    def play() -> PlayedRun error[PassingError]:
+        raise PassingError.Stopped if runs == patience
+        runs <- runs + 1
+        PlayedRun{lessons: 2, paid: runs % 3 != 0}
+    def keep(lesson: usize) -> void error[PassingError]:
+        kept.push(runs * 10 + lesson)
+    def ended() -> void error[PassingError]:
+        return
+
+# What each learner knows is one less than what its teacher does.
+handler static Pupils(known: mutable darray[usize]&) for ChainedPupils:
+    def teach(link: usize) -> void error[PassingError]:
+        raise PassingError.Stopped if known[link] == 0
+        known.push(known[link] - 1)
+
+module PassedTests:
+    private:
+        def practised(kept: mutable darray[usize]&, count: usize, limit: usize, patience: usize) -> CountedLessons error[PassingError] can[Memory.Allocate, Abort.Panic]:
+            runs: mutable usize = 0
+            can LessonRuns with Practice(kept, &runs, patience):
+                return try PassingOn::taught(count, limit)
+
+        def chain(known: mutable darray[usize]&, links: usize) -> void error[PassingError] can[Memory.Allocate, Abort.Panic]:
+            can ChainedPupils with Pupils(known):
+                try PassingOn::chained(links)
+
+    public:
+        def teaches() -> bool can[Memory.Allocate, Abort.Panic]:
+            kept: mutable darray[usize] = []
+            _ =
+                told: CountedLessons = get practised(&kept, 3, 10, 100) else return false
+                return false if told.played != 4 or told.paid != 3 or told.kept != 6 or told.dropped != 2 or kept.count != 6
+            wanted: usize[6] = [10, 11, 20, 21, 40, 41]
+            all place, lesson in kept.enumerate() where lesson == wanted[place]
+
+        def ends() -> bool can[Memory.Allocate, Abort.Panic]:
+            kept: mutable darray[usize] = []
+            told: CountedLessons = get practised(&kept, 5, 5, 100) else return false
+            stopped: bool =
+                catch practised(&kept, 5, 9, 2):
+                    _: false
+                    error reason: reason == PassingError.Stopped
+            catch practised(&kept, 6, 5, 100):
+                _: false
+                error reason: stopped and reason == PassingError.Malformed and told.played == 5 and told.paid == 4
+
+        def passes_on() -> bool can[Memory.Allocate, Abort.Panic]:
+            known: mutable darray[usize] = [3]
+            catch chain(&known, 3):
+                _: pass
+                error _: return false
+            return false if known.count != 4 or known[3] != 0
+            catch chain(&known, 5):
+                _: false
+                error reason: reason == PassingError.Stopped
+
+        # Three quarters recovered and a tenth short make a level of two fifteenths.
+        def bounds() -> bool can[Memory.Allocate, Abort.Panic]:
+            level: Ratio = get PassingOn::level(Ratio{over: 6, under: 8}, Ratio{over: 1, under: 10}) else return false
+            shares: darray[Ratio] =
+                scores: Ratio[3] = [Ratio{over: 1, under: 1}, Ratio{over: 1, under: 2}, Ratio{over: 1, under: 3}]
+                get PassingOn::carried(scores[:]) else return false
+            gain: Ratio = get PassingOn::gain(5000, 1250) else return false
+            level.over == 2 and level.under == 15 and shares.count == 2 and shares[1].over == 2 and shares[1].under == 3 and gain.over == 4 and gain.under == 1
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    checks: bool[4] = [PassedTests::teaches(), PassedTests::ends(), PassedTests::passes_on(), PassedTests::bounds()]
+    (place.i32() + 1 if found == 0 and not right else found for place, right in checks.enumerate() with found: i32 = 0)

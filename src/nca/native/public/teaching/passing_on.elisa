@@ -1,0 +1,41 @@
+"""
+Passing a skill along a chain of learners, lessons counted by what was paid (THEORY §81).
+
+A run yields lessons and ends paid or not. Only the lessons of paid runs are kept, and teaching goes on until a count of paid runs is
+met, so that a pupil of a teacher who sometimes fails is taught as many lessons as one of a teacher who never does. The error of
+such a chain stays under a level that does not grow with its length. What a run and a lesson are and how a learner learns are the
+program's, in a handler for `LessonRuns` (`passing_types.elisa`).
+
+    can LessonRuns with Practice(&teacher, &pupil):
+        told: CountedLessons = try PassingOn::taught(50, 500)
+"""
+include "./passing_types.elisa"
+include "../internal/teaching/passing.elisa"
+
+module PassingOn:
+    public:
+        # Plays runs until `count` of them were paid or `limit` were played.
+        def taught(count: usize, limit: usize) -> CountedLessons error[PassingError] can[LessonRuns]:
+            try Passing::taught(count, limit)
+
+        # Has each of so many learners taught by the one before.
+        def chained(links: usize) -> void error[PassingError] can[ChainedPupils]:
+            try Passing::chained(links)
+
+        # A ratio in its lowest terms.
+        def ratio(over: i64, under: i64) -> Ratio error[RatioError]:
+            try Ratios::reduced(over, under)
+
+        # The least error that no learner of a chain passes once under it, where each recovers this share of its teacher's error and
+        # adds so much of its own (Theorem 81.1).
+        def level(recovered: Ratio, shortfall: Ratio) -> Ratio error[RatioError]:
+            try Passing::level((try Ratios::reduced(recovered.over, recovered.under)), (try Ratios::reduced(shortfall.over, shortfall.under)))
+
+        # What learning alone cost over what being taught did.
+        def gain(alone: i64, taught: i64) -> Ratio error[RatioError]:
+            try Passing::gain(alone, taught)
+
+        # The score of each learner but the first over that of its teacher, the one before.
+        def carried(scores: view[Ratio]) -> darray[Ratio] error[RatioError] can[Memory.Allocate, Abort.Panic]:
+            lowest: darray[Ratio] = [try Ratios::reduced(score.over, score.under) for score in scores]
+            try Passing::carried(lowest[:])

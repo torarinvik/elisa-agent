@@ -1,0 +1,41 @@
+"""What passing a skill along (`passing_on.elisa`) asks of the program, and what it says of it."""
+
+error PassingError:
+    # A count is not positive or greater than its limit.
+    Malformed
+    # The program ended the teaching.
+    Stopped
+
+error RatioError:
+    # A number is outside what it may be.
+    Outside
+    # A ratio in its lowest terms does not fit 64-bit integers.
+    Large
+
+# In its lowest terms, `under` above 0.
+struct Ratio:
+    over: i64
+    under: i64
+
+struct PlayedRun:
+    lessons: usize
+    paid: bool
+
+# The runs played, those of them that were paid, and the lessons kept and dropped.
+struct CountedLessons:
+    played: usize
+    paid: usize
+    kept: usize
+    dropped: usize
+
+effect LessonRuns:
+    # Plays a run with the pupil as it now is.
+    def play() -> PlayedRun error[PassingError]
+    # Has the pupil keep a lesson of the last run.
+    def keep(lesson: usize) -> void error[PassingError]
+    # The last run is over, and its lessons are kept or dropped.
+    def ended() -> void error[PassingError]
+
+effect ChainedPupils:
+    # Has the learner of a link teach the next, the first teacher being that of link 0.
+    def teach(link: usize) -> void error[PassingError]

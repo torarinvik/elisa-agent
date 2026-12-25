@@ -39,22 +39,21 @@ module PythonAhead:
             raise NumberingError.Raised if PyList_Append(values, value) != 0
 
     public:
-        def ruled_out(caller: py::Object, level: i64, action: i64) -> i64 error[NumberingError]:
+        def ruled_out(caller: py::Object, level: i64, action: i64) -> bool error[NumberingError]:
             answer: py::Object = try said(caller, AheadHeld.Bad, level, action)
             defer block:
                 Py_DecRef(answer)
-            bad: bool = try PythonCalls::truth(answer)
-            1 if bad else 0
+            try PythonCalls::truth(answer)
 
-        def follow(caller: py::Object, level: i64, action: i64) -> i64 error[NumberingError]:
+        def follow(caller: py::Object, level: i64, action: i64) -> bool error[NumberingError]:
             after: py::Object = try said(caller, AheadHeld.Follow, level, action)
             defer block:
                 Py_DecRef(after)
-            return 0 if Py_IsNone(after) != 0
+            return false if Py_IsNone(after) != 0
             try put((try held(caller, AheadHeld.Situations)), level + 1, after)
-            1
+            true
 
-        def options(caller: py::Object, level: i64) -> i64 error[NumberingError]:
+        def options(caller: py::Object, level: i64) -> usize error[NumberingError]:
             given: py::Object = get PyObject_CallOneArg((try held(caller, AheadHeld.Options)), (try PythonCalls::listed((try held(caller, AheadHeld.Situations)), level))) else raise NumberingError.Raised
             defer block:
                 Py_DecRef(given)
@@ -62,7 +61,7 @@ module PythonAhead:
             defer block:
                 Py_DecRef(open)
             try put((try held(caller, AheadHeld.Actions)), level, open)
-            PyTuple_Size(open).i64()
+            PyTuple_Size(open).usize()
 
 module PythonLessons:
     private:
@@ -70,10 +69,10 @@ module PythonLessons:
             try PythonValues::item(caller, place.i64().isize())
 
         # Puts lessons as a tuple in the place of those that a list has, and gives their number.
-        def hold(lessons: py::Object, given: py::Object) -> i64 error[NumberingError]:
+        def hold(lessons: py::Object, given: py::Object) -> usize error[NumberingError]:
             try PythonCalls::shorten(lessons, 0)
             try PythonCalls::append_new(lessons, (get PySequence_Tuple(given) else raise NumberingError.Raised))
-            PyTuple_Size(try PythonCalls::listed(lessons, 0)).i64()
+            PyTuple_Size(try PythonCalls::listed(lessons, 0)).usize()
 
         # Calls a function that takes nothing and whose answer says nothing.
         def call(function: py::Object) -> void error[NumberingError]:
@@ -81,7 +80,7 @@ module PythonLessons:
             Py_DecRef(answer)
 
     public:
-        def play(caller: py::Object, run: mutable PlayedRun&) -> void error[NumberingError]:
+        def play(caller: py::Object) -> PlayedRun error[NumberingError]:
             given: py::Object = get PyObject_CallNoArgs(try held(caller, LessonHeld.Run)) else raise NumberingError.Raised
             defer block:
                 Py_DecRef(given)
@@ -89,8 +88,8 @@ module PythonLessons:
             defer block:
                 Py_DecRef(pair)
             raise NumberingError.Malformed if PyTuple_Size(pair) != 2
-            run.lessons <- try hold((try held(caller, LessonHeld.Lessons)), (try PythonValues::item(pair, 0)))
-            run.paid <- try PythonCalls::truth(try PythonValues::item(pair, 1))
+            lessons: usize = try hold((try held(caller, LessonHeld.Lessons)), (try PythonValues::item(pair, 0)))
+            PlayedRun{lessons: lessons, paid: try PythonCalls::truth(try PythonValues::item(pair, 1))}
 
         def keep(caller: py::Object, lesson: i64) -> void error[NumberingError]:
             lessons: py::Object = try PythonCalls::listed((try held(caller, LessonHeld.Lessons)), 0)
@@ -106,40 +105,40 @@ module PythonLessons:
             pupil: py::Object = get PyObject_CallOneArg(taught_by, (try PythonCalls::listed(learners, PyList_Size(learners).i64() - 1))) else raise NumberingError.Raised
             try PythonCalls::append_new(learners, pupil)
 
-handler static AheadPython(caller: py::Object) for AheadCaller:
-    def ruled_out(level: i64, action: i64) -> i64:
-        catch PythonAhead::ruled_out(caller, level, action):
+handler static AheadPython(caller: py::Object) for SituationsAhead:
+    def ruled_out(level: usize, action: usize) -> bool error[AheadError]:
+        catch PythonAhead::ruled_out(caller, level.i64(), action.i64()):
             answer: answer
-            error _: -1
+            error _: raise AheadError.Stopped
 
-    def follow(level: i64, action: i64) -> i64:
-        catch PythonAhead::follow(caller, level, action):
+    def follow(level: usize, action: usize) -> bool error[AheadError]:
+        catch PythonAhead::follow(caller, level.i64(), action.i64()):
             answer: answer
-            error _: -1
+            error _: raise AheadError.Stopped
 
-    def options(level: i64) -> i64:
-        catch PythonAhead::options(caller, level):
+    def options(level: usize) -> usize error[AheadError]:
+        catch PythonAhead::options(caller, level.i64()):
             answer: answer
-            error _: -1
+            error _: raise AheadError.Stopped
 
-handler static LessonsPython(caller: py::Object) for LessonCaller:
-    def play(run: mutable PlayedRun&) -> i64:
-        catch PythonLessons::play(caller, run):
-            _: 0
-            error _: -1
+handler static LessonsPython(caller: py::Object) for LessonRuns:
+    def play() -> PlayedRun error[PassingError]:
+        catch PythonLessons::play(caller):
+            run: run
+            error _: raise PassingError.Stopped
 
-    def keep(lesson: i64) -> i64:
-        catch PythonLessons::keep(caller, lesson):
-            _: 0
-            error _: -1
+    def keep(lesson: usize) -> void error[PassingError]:
+        catch PythonLessons::keep(caller, lesson.i64()):
+            _: return
+            error _: raise PassingError.Stopped
 
-    def ended() -> i64:
+    def ended() -> void error[PassingError]:
         catch PythonLessons::ended(caller):
-            _: 0
-            error _: -1
+            _: return
+            error _: raise PassingError.Stopped
 
-handler static PupilsPython(taught_by: py::Object, learners: py::Object) for PupilCaller:
-    def teach(link: i64) -> i64:
+handler static PupilsPython(taught_by: py::Object, learners: py::Object) for ChainedPupils:
+    def teach(link: usize) -> void error[PassingError]:
         catch PythonLessons::teach(taught_by, learners):
-            _: 0
-            error _: -1
+            _: return
+            error _: raise PassingError.Stopped

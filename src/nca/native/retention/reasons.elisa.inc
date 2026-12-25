@@ -3,23 +3,7 @@ Why a key surprises, and when a new expert is due for it (THEORY §86.3, §86.4)
 one by one, and counts of those before.
 """
 include "std:elisacore_math.elisa"
-
-const enum SurpriseReason of u8:
-    Nothing = 0
-    Noise = 1
-    Wrong = 2
-    KnownContext = 3
-    Unfamiliar = 4
-    UnknownContext = 5
-    LastingChange = 6
-
-# Failures up to LOW are few and from NEARLY on nearly all, HALF divides familiar from unfamiliar, and DELTA bounds the
-# chance of a false alarm of one comparison.
-struct ReasonLevels:
-    low: f64
-    nearly: f64
-    half: f64
-    delta: f64
+include "../public/learned/regulation_types.elisa"
 
 # How many earlier and latest cases there are and the share of each that failed, the share of the latest failures that
 # are familiar, and the least share of them that another expert fails, or -1 where none was tried.
