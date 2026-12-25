@@ -34,7 +34,8 @@ module Declarations:
             return texts if any known in texts where known[:].sview() == text[:].sview()
             smaller: mutable darray[darray[u8]] = [known.clone() for known in texts if CanonicalJson::before(known[:], text[:])]
             greater: darray[darray[u8]] = [known.clone() for known in texts if CanonicalJson::before(text[:], known[:])]
-            for each in greater |all_texts: darray[darray[u8]] = smaller.push(text.clone())| -> all_texts:
+            smaller.push(text.clone())
+            for each in greater |all_texts: darray[darray[u8]] = smaller| -> all_texts:
                 all_texts.push(each.clone())
 
         # What any of the parts may do, or nothing where one does not say.

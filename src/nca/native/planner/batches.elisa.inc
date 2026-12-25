@@ -45,7 +45,9 @@ module RouteBatches:
         # Where each line ends. A text without a byte has no line.
         def line_ends(text: view[u8]) -> darray[usize] can[Memory.Allocate, Abort.Panic]:
             ends: mutable darray[usize] = [place for place, byte in text.enumerate() if byte == RoutePlans::Newline]
-            ends.push(text.len) if text.len > 0 else ends
+            if text.len > 0:
+                ends.push(text.len)
+            ends
 
         def goal_of(planner: mutable RoutePlanner&, requests: RequestRows, request: usize, line: view[u8]) -> Goal error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
             RoutePlans::rested(planner)
