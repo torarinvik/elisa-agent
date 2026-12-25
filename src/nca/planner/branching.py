@@ -184,7 +184,7 @@ class _Shown:
     def __call__(self, function: Callable[..., T], *arguments: object) -> T:
         try:
             return function(*arguments)
-        except self.kernel.ShowingError as error:
+        except self.kernel.BranchingError as error:
             if error.variant == "Exhausted":
                 raise BudgetExceeded("step-call budget exhausted") from error
             raise ValueError("a belief weighs pairs of a world and a state, and a step gives a state, an outcome and a "

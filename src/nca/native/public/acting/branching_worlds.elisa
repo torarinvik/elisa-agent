@@ -1,0 +1,30 @@
+"""
+What plans that branch on what is seen (`branching_plans.elisa`) ask of the program. A place is a world with a state in it. Places,
+actions and outcomes are numbers of the program's, from 0 on and below 2^31. A belief weighs places, each named once.
+"""
+
+error BranchingError:
+    # A number is out of range or a place is weighed twice.
+    Malformed
+    # The program can't go on.
+    Stopped
+    # Weighing further places would exceed the budget.
+    Exhausted
+
+# The place that an action leads to, the outcome that it shows there and what it pays.
+struct ShownMove:
+    leads: usize
+    outcome: usize
+    paid: f64
+
+effect BranchingWorld:
+    # What an action does in a place. Plans that are kept ask it once for each place and action.
+    def moved(place: usize, action: usize) -> ShownMove error[BranchingError]
+
+effect BranchingHorizon:
+    # What a belief is worth where a plan ends.
+    def worth(places: view[usize], weights: view[f64]) -> f64 error[BranchingError]
+
+effect BranchingPolicy:
+    # What the policy does on a belief.
+    def action(places: view[usize], weights: view[f64]) -> usize error[BranchingError]

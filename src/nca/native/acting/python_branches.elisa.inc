@@ -25,7 +25,7 @@ struct BranchObjects:
 
 # A belief read from the caller.
 struct ReadBelief:
-    places: mutable darray[i64]
+    places: mutable darray[usize]
     weights: mutable darray[f64]
 
 module BranchLabels:
@@ -61,26 +61,26 @@ module BranchLabels:
         def of(asked: py::Object) -> BranchObjects error[NumberingError]:
             BranchObjects{step: try PythonValues::item(asked, 0), belief: try PythonValues::item(asked, 1), pairs: try labels(asked, 2), outcomes: try labels(asked, 4), actions: try labels(asked, 6), nothing: try PythonValues::item(asked, 8)}
 
-        def moved(asked: BranchObjects, place: i64, act: i64, leads: mutable view[i64], paid: mutable view[f64]) -> void error[NumberingError] can[Abort.Panic]:
-            pair: py::Object = try label(asked.pairs, place)
-            told: py::Object = try stepped(asked, pair, act)
+        def moved(asked: BranchObjects, place: usize, act: usize) -> ShownMove error[NumberingError] can[Abort.Panic]:
+            pair: py::Object = try label(asked.pairs, place.i64())
+            told: py::Object = try stepped(asked, pair, act.i64())
             defer block:
                 Py_DecRef(told)
             raise NumberingError.Malformed if PyTuple_Size(told) != 3
             after: py::Object = try paired((try PythonValues::item(pair, 0)), (try PythonValues::item(told, 0)))
             defer block:
                 Py_DecRef(after)
-            leads[0] <- try numbered(asked.pairs, after)
-            leads[1] <- try numbered(asked.outcomes, (try PythonValues::item(told, 1)))
-            paid[0] <- try PythonNumbers::real(try PythonValues::item(told, 2))
+            leads: i64 = try numbered(asked.pairs, after)
+            outcome: i64 = try numbered(asked.outcomes, (try PythonValues::item(told, 1)))
+            ShownMove{leads: leads.usize(), outcome: outcome.usize(), paid: try PythonNumbers::real(try PythonValues::item(told, 2))}
 
         # Writes a belief into a dictionary.
-        def write(asked: BranchObjects, places: view[i64], weights: view[f64], into: py::Object) -> void error[NumberingError] can[Abort.Panic]:
+        def write(asked: BranchObjects, places: view[usize], weights: view[f64], into: py::Object) -> void error[NumberingError] can[Abort.Panic]:
             for place, number in places.enumerate():
                 weight: py::Object = get PyFloat_FromDouble(weights[place]) else raise NumberingError.Raised
                 defer block:
                     Py_DecRef(weight)
-                raise NumberingError.Raised if PyDict_SetItem(into, (try label(asked.pairs, number)), weight) != 0
+                raise NumberingError.Raised if PyDict_SetItem(into, (try label(asked.pairs, number.i64())), weight) != 0
 
         def read(asked: BranchObjects, belief: py::Object) -> ReadBelief error[NumberingError] can[Memory.Allocate, Abort.Panic]:
             items: py::Object = get PyMapping_Items(belief) else raise NumberingError.Raised
@@ -88,24 +88,24 @@ module BranchLabels:
                 Py_DecRef(items)
             for place in 0..<PyList_Size(items) |read: ReadBelief = ReadBelief{places: [], weights: []}| -> read:
                 item: py::Object = get PyList_GetItem(items, place) else raise NumberingError.Raised
-                read.places.push(try numbered(asked.pairs, (try PythonValues::item(item, 0))))
+                read.places.push((try numbered(asked.pairs, (try PythonValues::item(item, 0)))).usize())
                 read.weights.push(try PythonNumbers::real(try PythonValues::item(item, 1)))
 
         # What the caller's function of a belief answers, a new reference.
-        def asked_of(asked: BranchObjects, places: view[i64], weights: view[f64]) -> py::Object error[NumberingError] can[Abort.Panic]:
+        def asked_of(asked: BranchObjects, places: view[usize], weights: view[f64]) -> py::Object error[NumberingError] can[Abort.Panic]:
             given: py::Object = get PyDict_New() else raise NumberingError.Raised
             defer block:
                 Py_DecRef(given)
             try write(asked, places, weights, given)
             get PyObject_CallOneArg(asked.belief, given) else raise NumberingError.Raised
 
-        def horizon(asked: BranchObjects, places: view[i64], weights: view[f64]) -> f64 error[NumberingError] can[Abort.Panic]:
+        def horizon(asked: BranchObjects, places: view[usize], weights: view[f64]) -> f64 error[NumberingError] can[Abort.Panic]:
             said: py::Object = try asked_of(asked, places, weights)
             defer block:
                 Py_DecRef(said)
             try PythonNumbers::real(said)
 
-        def followed(asked: BranchObjects, places: view[i64], weights: view[f64]) -> i64 error[NumberingError] can[Abort.Panic]:
+        def followed(asked: BranchObjects, places: view[usize], weights: view[f64]) -> i64 error[NumberingError] can[Abort.Panic]:
             act: py::Object = try asked_of(asked, places, weights)
             defer block:
                 Py_DecRef(act)
@@ -130,19 +130,20 @@ module BranchLabels:
                 Py_DecRef(first)
             try paired(first, other)
 
-handler static ShownPython(asked: BranchObjects) for ShowingCaller:
-    def moved(place: i64, act: i64, leads: mutable view[i64], paid: mutable view[f64]) -> bool:
-        catch BranchLabels::moved(asked, place, act, leads, paid):
-            _: true
-            error _: false
+handler static PythonMoves(asked: BranchObjects) for BranchingWorld:
+    def moved(place: usize, action: usize) -> ShownMove error[BranchingError]:
+        catch BranchLabels::moved(asked, place, action):
+            told: told
+            error _: raise BranchingError.Stopped
 
-    def horizon(places: view[i64], weights: view[f64], said: mutable view[f64]) -> bool:
-        said[0] <- catch BranchLabels::horizon(asked, places, weights):
-            found: found
-            error _: return false
-        true
+handler static PythonHorizon(asked: BranchObjects) for BranchingHorizon:
+    def worth(places: view[usize], weights: view[f64]) -> f64 error[BranchingError]:
+        catch BranchLabels::horizon(asked, places, weights):
+            worth: worth
+            error _: raise BranchingError.Stopped
 
-    def followed(places: view[i64], weights: view[f64]) -> i64:
+handler static PythonPolicy(asked: BranchObjects) for BranchingPolicy:
+    def action(places: view[usize], weights: view[f64]) -> usize error[BranchingError]:
         catch BranchLabels::followed(asked, places, weights):
-            act: act
-            error _: -1
+            action: action.usize()
+            error _: raise BranchingError.Stopped

@@ -138,6 +138,7 @@ folders, beside the sources of Elisa Learn. The comment that opens each module s
 | Plan in a world of the program's own | `acting/prospects.elisa` | `Prospecting::opened`, `chosen`, `worth`, handling `ActingWorld` |
 | Tell what another wants, and what it does next | `acting/watching.elisa`, `acting/path_values.elisa` | `Watchers::opened`, `seen`, `weights`, `expected`; `PathValues::learned`, `foreseen` |
 | Measure a choice, and keep floors | `acting/meaningful_choices.elisa`, `acting/floors.elisa` | `MeaningfulChoices::measured`, handling `EntityWorlds`; `Floors::weighed`, `chosen` |
+| Plan an action for each outcome that may be seen, in a world of the program's own | `acting/branching_plans.elisa` | `BranchingPlans::planned`, `step`, `followed`, handling `BranchingWorld` with `BranchingHorizon` or `BranchingPolicy` |
 | Find a way to a goal, and where to look first | `acting/ways.elisa`, `acting/followed_ways.elisa`, `acting/looking.elisa` | `Ways::shortest`, `through`, handling `Predictions`; `FollowedWays::next`; `Looking::chosen` |
 | Look only as far ahead as it pays | `planning/adaptive_plans.elisa`, `planning/learned_depths.elisa` | `AdaptivePlans::decided`; `LearningDepths::opened`, `chosen`, `judged`, for a search of the program's own; `LearnedDepthImages` |
 | Stop refining when it no longer pays | `decoding/stopping_rules.elisa` | `Stopping::fitted`, `learn`, `stops`; `RefiningOrder::chosen`; `StoppingRuleImages` |

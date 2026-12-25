@@ -1,6 +1,6 @@
 """
 Plans that branch on what is seen (THEORY §89.2): an action, then a plan for each outcome it may show, valued by looking
-some steps ahead with the caller's value of the belief at the horizon. A plan is a node, and equal beliefs with as many
+some steps ahead with the program's value of the belief at the horizon. A plan is a node, and equal beliefs with as many
 steps to go are one node, which is kept for the plans to come.
 """
 include "./showing.elisa.inc"
@@ -12,7 +12,7 @@ struct BranchNodes:
     depths: mutable darray[i64]
     # The belief of each node ends here in the places and weights.
     ends: mutable darray[i64]
-    places: mutable darray[i64]
+    places: mutable darray[usize]
     weights: mutable darray[f64]
     # The row of a node's first action, or -1 before its actions were tried.
     rows: mutable darray[i64]
@@ -39,6 +39,8 @@ struct Branches:
     discount: f64
     # The places weighed by the actions tried.
     calls: mutable i64
+    # Whether a plan is being made. A program that has the plans by address could ask for another from within its answer.
+    busy: mutable bool
     moves: mutable ShownMoves @memory
     split: mutable SplitBelief @memory
     held: mutable HeldBelief @memory
@@ -72,7 +74,7 @@ module BranchPlans:
             return false if nodes.depths[node] != depth or nodes.ends[node] - start(nodes.ends[:], node) != held.places.count.i64()
             for entry in start(nodes.ends[:], node)..<nodes.ends[node] |alike: bool = true| -> alike:
                 alike <-
-                    slot: i64 = NumberMaps::found(&held.slots, nodes.places[entry], -1)
+                    slot: i64 = NumberMaps::found(&held.slots, nodes.places[entry].i64(), -1)
                     slot >= 0 and held.weights[slot] == nodes.weights[entry]
                 break if not alike
 
@@ -97,14 +99,14 @@ module BranchPlans:
             made
 
         # Tries an action at a node, which costs a call for each place that it weighs.
-        def attempt(branches: mutable Branches&, node: i64, act: i64) -> void error[ShowingError] can[ShowingCaller, Memory.Allocate, Abort.Panic]:
+        def attempt(branches: mutable Branches&, node: i64, act: i64) -> void error[BranchingError] can[BranchingWorld, Memory.Allocate, Abort.Panic]:
             requires node >= 0
             _ = |branches|
                 first: i64 = start(branches.nodes.ends[:], node)
                 last: i64 = branches.nodes.ends[node]
                 for weight in branches.nodes.weights[first:last] |branches|:
                     branches.calls <- branches.calls + 1 if weight > 0.0 else branches.calls
-                raise ShowingError.Exhausted if branches.calls > branches.budget
+                raise BranchingError.Exhausted if branches.calls > branches.budget
                 try ShownBeliefs::split_by(&branches.split, &branches.moves, branches.nodes.places[first:last], branches.nodes.weights[first:last], act)
             for group in 0..<branches.split.groups.count.i64() |branches|:
                 ShownBeliefs::gather(&branches.held, &branches.split, &branches.moves, group)
@@ -114,7 +116,7 @@ module BranchPlans:
             branches.edges.rewards.push(branches.split.reward)
             branches.edges.ends.push(branches.edges.children.count.i64())
 
-        def expand(branches: mutable Branches&, node: i64) -> void error[ShowingError] can[ShowingCaller, Memory.Allocate, Abort.Panic]:
+        def expand(branches: mutable Branches&, node: i64) -> void error[BranchingError] can[BranchingWorld, Memory.Allocate, Abort.Panic]:
             row: i64 = branches.edges.ends.count.i64()
             for act in 0..<branches.actions |branches|:
                 try attempt(branches, node, act)
@@ -126,23 +128,17 @@ module BranchPlans:
             branches.listed.push(node)
 
         # Lists the plans that a node's worth rests on.
-        def follow(branches: mutable Branches&, node: i64) -> void error[ShowingError] can[ShowingCaller, Memory.Allocate, Abort.Panic]:
+        def follow(branches: mutable Branches&, node: i64) -> void error[BranchingError] can[BranchingWorld, Memory.Allocate, Abort.Panic]:
             return if branches.nodes.depths[node] == 0
             if branches.nodes.rows[node] < 0:
                 try expand(branches, node)
             for edge in start(branches.edges.ends[:], branches.nodes.rows[node])..<branches.edges.ends[branches.nodes.rows[node] + branches.actions - 1] |branches|:
                 list(branches, branches.edges.children[edge])
 
-        def at_horizon(branches: mutable Branches&, node: i64) -> void error[ShowingError] can[ShowingCaller, Abort.Panic]:
-            said: mutable f64[1] = [0.0]
-            _ = |branches|
-                branches.moves.asking <- true
-                told: bool =
-                    first: i64 = start(branches.nodes.ends[:], node)
-                    ShowingCaller.horizon(branches.nodes.places[first:branches.nodes.ends[node]], branches.nodes.weights[first:branches.nodes.ends[node]], said[:])
-                branches.moves.asking <- false
-                raise ShowingError.Stopped if not told
-            branches.nodes.worths[node] <- said[0]
+        def at_horizon(branches: mutable Branches&, node: i64) -> void error[BranchingError] can[BranchingHorizon, Abort.Panic]:
+            branches.nodes.worths[node] <-
+                first: i64 = start(branches.nodes.ends[:], node)
+                try BranchingHorizon.worth(branches.nodes.places[first:branches.nodes.ends[node]], branches.nodes.weights[first:branches.nodes.ends[node]])
             branches.nodes.best[node] <- None
 
         def row_worth(branches: mutable Branches&, row: i64) -> f64 can[Memory.Allocate, Abort.Panic]:
@@ -153,7 +149,7 @@ module BranchPlans:
             branches.edges.rewards[row] + branches.discount * ExactSum::of(branches.terms[:])
 
         # Settles a node whose further plans are settled: the first action of greatest worth.
-        def settle(branches: mutable Branches&, node: i64) -> void error[ShowingError] can[ShowingCaller, Memory.Allocate, Abort.Panic]:
+        def settle(branches: mutable Branches&, node: i64) -> void error[BranchingError] can[BranchingHorizon, Memory.Allocate, Abort.Panic]:
             if branches.nodes.depths[node] == 0:
                 try at_horizon(branches, node)
                 return
@@ -167,14 +163,17 @@ module BranchPlans:
             branches.nodes.best[node] <- best
 
     public:
-        def opened(actions: i64, budget: i64, discount: f64) -> Branches error[ShowingError] can[Memory.Allocate, Abort.Panic]:
-            raise ShowingError.Malformed if actions < 1 or actions > ShownBeliefs::Most or budget < 1 or not (discount > 0.0 and discount <= 1.0)
+        def opened(actions: i64, budget: i64, discount: f64) -> Branches error[BranchingError] can[Memory.Allocate, Abort.Panic]:
+            raise BranchingError.Malformed if actions < 1 or actions > ShownBeliefs::Most or budget < 1 or not (discount > 0.0 and discount <= 1.0)
             region memory(4096)
-            Branches{memory: move memory, actions: actions, budget: budget, discount: discount, calls: 0, moves: ShownBeliefs::moves(), split: ShownBeliefs::split(), held: ShownBeliefs::held(), nodes: BranchNodes{depths: [], ends: [], places: [], weights: [], rows: [], best: [], worths: [], marks: [], firsts: NumberMaps::empty(), next: []}, edges: BranchEdges{rewards: [], ends: [], outcomes: [], chances: [], children: []}, listed: [], terms: [], question: 0}
+            Branches{memory: move memory, actions: actions, budget: budget, discount: discount, calls: 0, busy: false, moves: ShownBeliefs::moves(), split: ShownBeliefs::split(), held: ShownBeliefs::held(), nodes: BranchNodes{depths: [], ends: [], places: [], weights: [], rows: [], best: [], worths: [], marks: [], firsts: NumberMaps::empty(), next: []}, edges: BranchEdges{rewards: [], ends: [], outcomes: [], chances: [], children: []}, listed: [], terms: [], question: 0}
 
         # The node of the best plan from a belief, looking some steps ahead.
-        def planned(branches: mutable Branches&, places: view[i64], weights: view[f64], depth: i64) -> i64 error[ShowingError] can[ShowingCaller, Memory.Allocate, Abort.Panic]:
-            raise ShowingError.Malformed if branches.moves.asking or depth < 0 or depth > ShownBeliefs::Most
+        def planned(branches: mutable Branches&, places: view[usize], weights: view[f64], depth: i64) -> i64 error[BranchingError] can[BranchingWorld, BranchingHorizon, Memory.Allocate, Abort.Panic]:
+            raise BranchingError.Malformed if branches.busy or depth < 0 or depth > ShownBeliefs::Most
+            branches.busy <- true
+            defer block:
+                branches.busy <- false
             try ShownBeliefs::take(&branches.held, places, weights)
             root: i64 = node_of(&branches.nodes, &branches.held, depth)
             branches.question <- branches.question + 1
@@ -197,8 +196,8 @@ module BranchPlans:
 
         # What following a policy from a belief is worth: in each world weighed it acts on the belief that it would then
         # hold, narrowed by what it sees.
-        def followed(places: view[i64], weights: view[f64], steps: i64, discount: f64) -> f64 error[ShowingError] can[ShowingCaller, Memory.Allocate, Abort.Panic]:
-            raise ShowingError.Malformed if steps < 0 or places.len != weights.len
+        def followed(places: view[usize], weights: view[f64], steps: i64, discount: f64) -> f64 error[BranchingError] can[BranchingWorld, BranchingPolicy, Memory.Allocate, Abort.Panic]:
+            raise BranchingError.Malformed if steps < 0 or places.len != weights.len
             moves: mutable ShownMoves = ShownBeliefs::moves()
             split: mutable SplitBelief = ShownBeliefs::split()
             held: mutable HeldBelief = ShownBeliefs::held()
@@ -208,14 +207,13 @@ module BranchPlans:
                 total <- total + weights[entry] * (try followed_in(&moves, &split, &held, place, steps, discount))
 
     private:
-        def followed_in(moves: mutable ShownMoves&, split: mutable SplitBelief&, held: mutable HeldBelief&, place: i64, steps: i64, discount: f64) -> f64 error[ShowingError] can[ShowingCaller, Memory.Allocate, Abort.Panic]:
-            for _ in 0..<steps |moves, split, held, here: i64 = place, worth: f64 = 0.0, factor: f64 = 1.0| -> worth:
+        def followed_in(moves: mutable ShownMoves&, split: mutable SplitBelief&, held: mutable HeldBelief&, place: usize, steps: i64, discount: f64) -> f64 error[BranchingError] can[BranchingWorld, BranchingPolicy, Memory.Allocate, Abort.Panic]:
+            for _ in 0..<steps |moves, split, held, here: usize = place, worth: f64 = 0.0, factor: f64 = 1.0| -> worth:
                 break if held.places.count == 0
-                act: i64 = ShowingCaller.followed(held.places[:], held.weights[:])
-                raise ShowingError.Stopped if act < 0
+                act: i64 = (try BranchingPolicy.action(held.places[:], held.weights[:])).i64()
                 row: i64 = try ShownBeliefs::row(moves, here, act)
-                here <- moves.told[row].after
+                here <- moves.told[row].leads
                 worth <- worth + factor * moves.told[row].paid
                 factor <- factor * discount
                 before: HeldBelief = HeldBelief{places: held.places.clone(), weights: held.weights.clone(), slots: NumberMaps::empty()}
-                try ShownBeliefs::narrow(held, split, moves, before.places[:], before.weights[:], act, moves.told[row].outcome)
+                try ShownBeliefs::narrow(held, split, moves, before.places[:], before.weights[:], act, moves.told[row].outcome.i64())

@@ -4383,7 +4383,7 @@ strict floating-point compilation for conservative numeric bounds.
 | `horizon.elisa` | `planner.horizon.HorizonBatch`: persistent depth selection and audit updates |
 | `branching.elisa` | `planner.branching.ContingentModel`: finite contingent decisions and policy trees. Elisa programs include `planning/contingent_models.elisa`, which also saves a model as bytes |
 | `digests.elisa` | `cache`: SHA-256 of a value by its content (§28.5) |
-| `foresight.elisa` | `planner.branching.Branching`: plans that branch on what is seen, over beliefs that the kernel holds |
+| `foresight.elisa` | `planner.branching.Branching`: plans that branch on what is seen, over beliefs that the kernel holds; Elisa programs use `public/acting/branching_plans.elisa` |
 | `forecasting.elisa` | `planner.foretelling.Foretelling`, a handle of `Foretelling` in `public/beliefs/foretelling.elisa`: models scored on what they foretold of one action after another. `ForecastBatch`, a handle of `SealedForecasts` in `public/beliefs/sealed_forecasts.elisa`: sealed fixed-share scoring for complete episodes |
 | `causal.elisa` | `evidence.causes.CausalBatch`: finite observational, interventional and counterfactual inference |
 | `planner.elisa` | `planner.route_planner.RoutePlanner`: shallow, stable, cheapest and undominated routes, one at a time or in batches, gaps, connectors, calls of a named module and requests that evidence allows, over a growing library; `planner.graph_witness.MapPlanner`: plans for `episodes.elisa` |
