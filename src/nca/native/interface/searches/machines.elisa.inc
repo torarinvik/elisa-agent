@@ -35,6 +35,7 @@ for and giving none that was refused its answer; it tries `budget` tables at mos
 `runner_open` lays out a machine to be run over symbols below `symbols`. `runner_run` writes the state after each symbol of
 a sequence, and -1 from where it leaves the machine.
 """
+include "std:ordering.elisa"
 include "../handles.elisa.inc"
 include "../../teaching/questioning.elisa.inc"
 include "../../teaching/running.elisa.inc"
@@ -57,11 +58,47 @@ module MachineInterface:
         const Stopped: i32 = 202
         const Exhausted: i32 = 208
 
-        handler static CalledMachines(entry: void&, context: uintptr) for MachineCaller:
-            def ask(question: i64, sequence: view[i64]) -> i64:
+        # What the caller is asked. The numbers are the ones above.
+        def told(entry: void&, context: uintptr, question: i64, sequence: view[i64]) -> i64 error[MachineError] can[Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            answer: i64 =
                 nothing: i64 = 0
                 words: i64& = &sequence[0] if sequence.len > 0 else &nothing
-                entry.call_as[fn(uintptr, i64, i64&, usize) -> i64](context, question, words, sequence.len) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+                entry.call_as[fn(uintptr, i64, i64&, usize) -> i64](context, question, words, sequence.len)
+            raise MachineError.Stopped if answer < 0
+            answer
+
+        # An answer, where one number stands for none.
+        def known(answer: i64, unknown: i64) -> i64?:
+            return null if answer == unknown
+            answer
+
+        handler static CalledAnswers(entry: void&, context: uintptr, unknown: i64) for SequenceAnswers:
+            def answer(sequence: view[i64]) -> i64? error[MachineError]:
+                known(try told(entry, context, 0, sequence) can[Unsafe.PointerCast, Unsafe.PointerArithmetic], unknown)
+
+        # The answers that changes are made of. Only the first may be none: of others it is for the caller to say what changed.
+        handler static CalledTotals(entry: void&, context: uintptr, unknown: i64) for SequenceAnswers:
+            def answer(sequence: view[i64]) -> i64? error[MachineError]:
+                known(try told(entry, context, 0, sequence) can[Unsafe.PointerCast, Unsafe.PointerArithmetic], unknown if sequence.len == 0 else -1)
+
+        handler static CalledSums(entry: void&, context: uintptr, unknown: i64) for AnswerSums:
+            def changed(answer: i64, change: i64) -> i64? error[MachineError]:
+                both: i64[2] = [answer, change]
+                try told(entry, context, 3, both[:]) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+            def change(later: i64, earlier: i64) -> i64? error[MachineError]:
+                both: i64[2] = [later, earlier]
+                known(try told(entry, context, 5, both[:]) can[Unsafe.PointerCast, Unsafe.PointerArithmetic], unknown)
+
+        handler static CalledDraws(entry: void&, context: uintptr) for SequenceDraws:
+            def begin() -> void error[MachineError]:
+                nothing: i64[1] = [0]
+                _: i64 = try told(entry, context, 4, nothing[0:0]) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+            def length() -> usize error[MachineError]:
+                nothing: i64[1] = [0]
+                (try told(entry, context, 1, nothing[0:0]) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]).usize()
+            def place(places: usize) -> usize error[MachineError]:
+                nothing: i64[1] = [0]
+                (try told(entry, context, 2, nothing[0:0]) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]).usize()
 
         def status(reason: MachineError) -> i32:
             match reason:
@@ -69,22 +106,31 @@ module MachineInterface:
                 MachineError.Stopped: Stopped
                 MachineError.Exhausted: Exhausted
 
-        def questioned(rule: MachineRule&, cases: AnsweredSequences&, ask: void&, context: uintptr) -> FinishedMachine error[MachineError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            nothing: AnsweredSequences = AnsweredSequences{symbols: cases.symbols[0:0], ends: cases.ends[0:0], answers: cases.answers[0:0]}
-            can MachineCaller with CalledMachines(ask, context):
-                return try Questioning::learned(rule, cases, &nothing, 0)
+        def continued(rule: MachineRule&, cases: AnsweredSequences&, known: AnsweredSequences&, ask: void&, context: uintptr) -> FinishedMachine error[MachineError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            can SequenceAnswers with CalledAnswers(ask, context, -1):
+                can AnswerSums with CalledSums(ask, context, -1):
+                    can SequenceDraws with CalledDraws(ask, context):
+                        return try Questioning::learned(rule, cases, known)
 
         def changed(rule: MachineRule&, cases: AnsweredSequences&, unknown: i64, ask: void&, context: uintptr) -> FinishedMachine error[MachineError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            can MachineCaller with CalledMachines(ask, context):
-                return try Summing::learned(rule, cases, unknown)
+            can SequenceAnswers with CalledAnswers(ask, context, unknown):
+                can AnswerSums with CalledSums(ask, context, unknown):
+                    can SequenceDraws with CalledDraws(ask, context):
+                        made: FinishedMachine = try Summing::learned(rule, cases)
+                        return Questioning::renamed(&made, unknown)
 
-        def continued(rule: MachineRule&, cases: AnsweredSequences&, known: AnsweredSequences&, spent: i64, ask: void&, context: uintptr) -> FinishedMachine error[MachineError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            can MachineCaller with CalledMachines(ask, context):
-                return try Questioning::learned(rule, cases, known, spent)
+        def subtracted(rule: MachineRule&, cases: AnsweredSequences&, known: AnsweredSequences&, unknown: i64, ask: void&, context: uintptr) -> FinishedMachine error[MachineError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            raise MachineError.Malformed if not Sequences::fit(cases) or not Sequences::fit(known)
+            right: darray[i64] = Questioning::answers_named(cases, unknown)
+            told: darray[i64] = Questioning::answers_named(known, unknown)
+            can SequenceAnswers with CalledTotals(ask, context, unknown):
+                can AnswerSums with CalledSums(ask, context, unknown):
+                    can SequenceDraws with CalledDraws(ask, context):
+                        made: FinishedMachine = try Summing::subtracted(rule, AnsweredSequences{symbols: cases.symbols, ends: cases.ends, answers: right[:]}, AnsweredSequences{symbols: known.symbols, ends: known.ends, answers: told[:]})
+                        return Questioning::renamed(&made, unknown)
 
-        def subtracted(rule: MachineRule&, cases: AnsweredSequences&, known: AnsweredSequences&, spent: i64, unknown: i64, ask: void&, context: uintptr) -> FinishedMachine error[MachineError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            can MachineCaller with CalledMachines(ask, context):
-                return try Summing::subtracted(rule, cases, known, spent, unknown)
+        def rule_of(rule: ElisaAgentMachineRule&, alphabet: view[i64], spent: i64) -> MachineRule:
+            MachineRule{alphabet: alphabet, questions: rule.questions - min(spent, rule.questions), states: rule.states, checks: rule.checks}
 
         def runner_of(machine: FinishedMachine&, symbols: i64) -> MachineRunner error[MachineError] can[Memory.Allocate, Abort.Panic]:
             laid: LaidMoves = try Running::laid_out(machine.moves[:], machine.answers.count.i64(), symbols)
@@ -94,15 +140,18 @@ module MachineInterface:
     public:
         def question(rule: ElisaAgentMachineRule&, alphabet: view[i64], symbols: view[i64], ends: view[i64], answers: view[i64], ask: uintptr, context: uintptr, machine: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             return Shape if ask == 0 or machine.len != 1
-            wanted: MachineRule = MachineRule{alphabet: alphabet, questions: rule.questions, states: rule.states, checks: rule.checks}
+            return Malformed if rule.questions < 1
+            wanted: MachineRule = rule_of(rule, alphabet, 0)
             cases: AnsweredSequences = AnsweredSequences{symbols: symbols, ends: ends, answers: answers}
-            catch questioned(&wanted, &cases, (ask.cast[void&] can Unsafe.PointerCast), context):
+            nothing: AnsweredSequences = AnsweredSequences{symbols: symbols[0:0], ends: ends[0:0], answers: answers[0:0]}
+            catch continued(&wanted, &cases, &nothing, (ask.cast[void&] can Unsafe.PointerCast), context):
                 made: Handles::settled[FinishedMachine](move made, machine)
                 error reason: status(reason)
 
         def changes(rule: ElisaAgentMachineRule&, alphabet: view[i64], symbols: view[i64], ends: view[i64], answers: view[i64], unknown: i64, ask: uintptr, context: uintptr, machine: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             return Shape if ask == 0 or machine.len != 1
-            wanted: MachineRule = MachineRule{alphabet: alphabet, questions: rule.questions, states: rule.states, checks: rule.checks}
+            return Malformed if rule.questions < 1
+            wanted: MachineRule = rule_of(rule, alphabet, 0)
             cases: AnsweredSequences = AnsweredSequences{symbols: symbols, ends: ends, answers: answers}
             catch changed(&wanted, &cases, unknown, (ask.cast[void&] can Unsafe.PointerCast), context):
                 made: Handles::settled[FinishedMachine](move made, machine)
@@ -110,19 +159,21 @@ module MachineInterface:
 
         def go_on(rule: ElisaAgentMachineRule&, alphabet: view[i64], symbols: view[i64], ends: view[i64], answers: view[i64], known_symbols: view[i64], known_ends: view[i64], known_answers: view[i64], spent: i64, ask: uintptr, context: uintptr, machine: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             return Shape if ask == 0 or machine.len != 1 or spent < 0
-            wanted: MachineRule = MachineRule{alphabet: alphabet, questions: rule.questions, states: rule.states, checks: rule.checks}
+            return Malformed if rule.questions < 1
+            wanted: MachineRule = rule_of(rule, alphabet, spent)
             cases: AnsweredSequences = AnsweredSequences{symbols: symbols, ends: ends, answers: answers}
             known: AnsweredSequences = AnsweredSequences{symbols: known_symbols, ends: known_ends, answers: known_answers}
-            catch continued(&wanted, &cases, &known, spent, (ask.cast[void&] can Unsafe.PointerCast), context):
+            catch continued(&wanted, &cases, &known, (ask.cast[void&] can Unsafe.PointerCast), context):
                 made: Handles::settled[FinishedMachine](move made, machine)
                 error reason: status(reason)
 
         def differences(rule: ElisaAgentMachineRule&, alphabet: view[i64], symbols: view[i64], ends: view[i64], answers: view[i64], known_symbols: view[i64], known_ends: view[i64], known_answers: view[i64], spent: i64, unknown: i64, ask: uintptr, context: uintptr, machine: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             return Shape if ask == 0 or machine.len != 1 or spent < 0
-            wanted: MachineRule = MachineRule{alphabet: alphabet, questions: rule.questions, states: rule.states, checks: rule.checks}
+            return Malformed if rule.questions < 1
+            wanted: MachineRule = rule_of(rule, alphabet, spent)
             cases: AnsweredSequences = AnsweredSequences{symbols: symbols, ends: ends, answers: answers}
             known: AnsweredSequences = AnsweredSequences{symbols: known_symbols, ends: known_ends, answers: known_answers}
-            catch subtracted(&wanted, &cases, &known, spent, unknown, (ask.cast[void&] can Unsafe.PointerCast), context):
+            catch subtracted(&wanted, &cases, &known, unknown, (ask.cast[void&] can Unsafe.PointerCast), context):
                 made: Handles::settled[FinishedMachine](move made, machine)
                 error reason: status(reason)
 

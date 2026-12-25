@@ -1,0 +1,96 @@
+"""
+Learns machines by asking for the answers to sequences, without Python in the process. The exit code names the first thing that is
+not as it should be.
+"""
+include "teaching/questioned_machines.elisa"
+
+const First: i64 = 0
+const Second: i64 = 1
+
+# How many of the symbols are the first one, by the remainder after three, and none after the symbols 1 1.
+handler static Remainders(asked: mutable usize&, patience: usize) for SequenceAnswers:
+    def answer(sequence: view[i64]) -> i64? error[MachineError]:
+        raise MachineError.Stopped if asked == patience
+        asked <- asked + 1
+        QuestionedTests::remainder(sequence)
+
+# The first symbol counts one more and the second one fewer, but nothing goes below zero.
+handler static Counts(asked: mutable usize&) for SequenceAnswers:
+    def answer(sequence: view[i64]) -> i64? error[MachineError]:
+        asked <- asked + 1
+        QuestionedTests::counted(sequence)
+
+# Changes have numbers too: 100 and what is added, less one.
+handler static Sums() for AnswerSums:
+    def changed(answer: i64, change: i64) -> i64? error[MachineError]:
+        answer + change - 100
+    def change(later: i64, earlier: i64) -> i64? error[MachineError]:
+        later - earlier + 100
+
+module QuestionedTests:
+    public:
+        def remainder(sequence: view[i64]) -> i64? can[Abort.Panic]:
+            return null if any place in 1..<sequence.len where sequence[place] == Second and sequence[place - 1] == Second
+            (count + 1 if symbol == First else count for symbol in sequence with count: i64 = 0) % 3
+
+        def counted(sequence: view[i64]) -> i64:
+            (count + 1 if symbol == First else count - 1 for symbol in sequence with count: i64 = 1000)
+
+        def asks(patience: usize, questions: usize) -> LearnedMachine error[MachineError] can[Memory.Allocate, Abort.Panic]:
+            alphabet: i64[2] = [First, Second]
+            shown: i64[3] = [First, First, Second]
+            cases: AnsweredSequence[2] = [AnsweredSequence{symbols: shown[0:3], answer: 2}, AnsweredSequence{symbols: shown[0:1], answer: 1}]
+            generator: mutable Xoshiro256 = xoshiro256_new(5)
+            asked: mutable usize = 0
+            can SequenceAnswers with Remainders(&asked, patience):
+                can SequenceDraws with SeededDraws(&generator, 5, 12):
+                    return try QuestionedMachines::learned(alphabet[:], cases[:], cases[0:0], MachineLimits{questions: questions, states: 20, checks: 300})
+
+        # The machine is right on every sequence of eight symbols, and has a state for each remainder with either symbol last, and one more.
+        def learns() -> bool can[Memory.Allocate, Abort.Panic]:
+            machine: LearnedMachine = get asks(100000, 100000) else return false
+            LearnedMachines::states(&machine) == 7 and all code in 0..<256 where right_on(&machine, code)
+
+        def right_on(machine: LearnedMachine&, code: usize) -> bool can[Memory.Allocate, Abort.Panic]:
+            answer, wanted =
+                sequence: darray[i64] = [((code >> place) & 1).i64() for place in 0..<8]
+                (LearnedMachines::answer(machine, sequence[:]), remainder(sequence[:]))
+            choice: i64 = MachineNumbers::choice(get answer else return false)
+            choice == (get wanted else return choice == 0) + 1
+
+        def refuses() -> bool can[Memory.Allocate, Abort.Panic]:
+            stopped: bool =
+                catch asks(10, 100000):
+                    _: false
+                    error reason: reason == MachineError.Stopped
+            catch asks(100000, 10):
+                _: false
+                error reason: stopped and reason == MachineError.Exhausted
+
+        # No machine counts, but one state is enough for the changes, and one for the start.
+        def counts() -> bool can[Memory.Allocate, Abort.Panic]:
+            alphabet: i64[2] = [First, Second]
+            shown: i64[4] = [First, First, Second, First]
+            generator: mutable Xoshiro256 = xoshiro256_new(5)
+            asked: mutable usize = 0
+            can AnswerSums with Sums():
+                can SequenceAnswers with Counts(&asked):
+                    can SequenceDraws with SeededDraws(&generator, 5, 12):
+                        cases: AnsweredSequence[2] = [AnsweredSequence{symbols: shown[:], answer: 1002}, AnsweredSequence{symbols: shown[0:3], answer: 1001}]
+                        machine: LearnedMachine = get QuestionedMachines::of_differences(alphabet[:], cases[:], cases[0:0], MachineLimits{checks: 100}) else return false
+                        long: darray[i64] = [Second if place % 5 == 0 else First for place in 0..<500]
+                        sum: i64 = get (get QuestionedMachines::sum(&machine, long[:]) else return false) else return false
+                        return sum == 1300 and LearnedMachines::states(&machine) == 3
+
+        # States that are the answers: the last symbol seen, for which three sequences are enough.
+        def composes() -> bool can[Memory.Allocate, Abort.Panic]:
+            shown: i64[3] = [First, Second, First]
+            machine: LearnedMachine =
+                paid: AnsweredSequence[3] = [AnsweredSequence{symbols: shown[0:1], answer: 0}, AnsweredSequence{symbols: shown[0:2], answer: 1}, AnsweredSequence{symbols: shown[0:3], answer: 0}]
+                get QuestionedMachines::composed(paid[:], paid[0:0], 100) else return false
+            return false if LearnedMachines::states(&machine) != 3
+            MachineNumbers::choice(get LearnedMachines::answer(&machine, shown[0:2]) else return false) == 2
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    checks: bool[4] = [QuestionedTests::learns(), QuestionedTests::refuses(), QuestionedTests::counts(), QuestionedTests::composes()]
+    (place.i32() + 1 if found == 0 and not right else found for place, right in checks.enumerate() with found: i32 = 0)

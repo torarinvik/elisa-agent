@@ -1,4 +1,5 @@
 """Learning machines from a teacher who takes over (THEORY §52), for a Python caller with the episodes and the teacher."""
+include "std:ordering.elisa"
 include "./teaching/numbering.elisa.inc"
 include "./teaching/python_parts.elisa.inc"
 
@@ -74,27 +75,41 @@ def compose(paid: PythonSequences&, refused: PythonSequences&, count: i64, budge
     try Composing::composed(&paid_for, &not_paid_for, count, budget)
 
 def question_machine(alphabet: view[i64], questions: i64, states: i64, checks: i64, cases: PythonSequences&, known: PythonSequences&, spent: i64, caller: py::Object) -> FinishedMachine error[MachineError] can[Memory.Allocate, Abort.Panic]:
-    rule: MachineRule = MachineRule{alphabet: alphabet, questions: questions, states: states, checks: checks}
+    raise MachineError.Malformed if questions < 1
+    rule: MachineRule = MachineRule{alphabet: alphabet, questions: max(questions - spent, 0), states: states, checks: checks}
     right: AnsweredSequences = answered(cases)
     told: AnsweredSequences = answered(known)
-    can MachineCaller with AskedMachines(caller):
-        return try Questioning::learned(&rule, &right, &told, spent)
+    can SequenceAnswers with AskedAnswers(caller, -1):
+        can AnswerSums with AskedSums(caller, -1):
+            can SequenceDraws with AskedDraws(caller):
+                return try Questioning::learned(&rule, &right, &told)
 
 # Learns a machine of the changes that one more symbol makes in the answers of the sequences.
 def question_changes(alphabet: view[i64], questions: i64, states: i64, checks: i64, sums: PythonSequences&, unknown: i64, caller: py::Object) -> FinishedMachine error[MachineError] can[Memory.Allocate, Abort.Panic]:
+    raise MachineError.Malformed if questions < 1
     rule: MachineRule = MachineRule{alphabet: alphabet, questions: questions, states: states, checks: checks}
     right: AnsweredSequences = answered(sums)
-    can MachineCaller with AskedMachines(caller):
-        return try Summing::learned(&rule, &right, unknown)
+    can SequenceAnswers with AskedAnswers(caller, unknown):
+        can AnswerSums with AskedSums(caller, unknown):
+            can SequenceDraws with AskedDraws(caller):
+                made: FinishedMachine = try Summing::learned(&rule, &right)
+                return Questioning::renamed(&made, unknown)
 
-# The same from the answers themselves, of which the caller subtracts one from another. `unknown` is told where they have no
-# difference, `known` need not be asked for, and `spent` of the `questions` answers were asked for before.
+# The same from the answers themselves, of which the caller subtracts one from another. `unknown` stands in the machine where they
+# have no difference, `known` need not be asked for, and `spent` of the `questions` answers were asked for before.
 def question_differences(alphabet: view[i64], questions: i64, states: i64, checks: i64, sums: PythonSequences&, known: PythonSequences&, spent: i64, unknown: i64, caller: py::Object) -> FinishedMachine error[MachineError] can[Memory.Allocate, Abort.Panic]:
-    rule: MachineRule = MachineRule{alphabet: alphabet, questions: questions, states: states, checks: checks}
+    raise MachineError.Malformed if questions < 1
+    rule: MachineRule = MachineRule{alphabet: alphabet, questions: max(questions - spent, 0), states: states, checks: checks}
     right: AnsweredSequences = answered(sums)
     told: AnsweredSequences = answered(known)
-    can MachineCaller with SubtractedMachines(caller, unknown):
-        return try Summing::subtracted(&rule, &right, &told, spent, unknown)
+    raise MachineError.Malformed if not Sequences::fit(&right) or not Sequences::fit(&told)
+    right_answers: darray[i64] = Questioning::answers_named(&right, unknown)
+    told_answers: darray[i64] = Questioning::answers_named(&told, unknown)
+    can SequenceAnswers with AskedTotals(caller, unknown):
+        can AnswerSums with AskedSums(caller, unknown):
+            can SequenceDraws with AskedDraws(caller):
+                made: FinishedMachine = try Summing::subtracted(&rule, AnsweredSequences{..right, answers: right_answers[:]}, AnsweredSequences{..told, answers: told_answers[:]})
+                return Questioning::renamed(&made, unknown)
 
 # Merges a machine from episodes shown, with helpers that are the caller's, by their numbers, or -1 - m for machine m.
 def merge_machine(machines: mutable AmendedMachines&, episodes: view[i64], helpers: view[i64], caller: py::Object) -> i64 error[TeachingError] can[Memory.Allocate, Abort.Panic]:

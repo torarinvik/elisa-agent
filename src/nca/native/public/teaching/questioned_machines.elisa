@@ -1,0 +1,135 @@
+"""
+Learning a machine from the answers to sequences of symbols that the learner chooses (THEORY §51), and from answers that are given
+(THEORY §62). The program answers in a handler for `SequenceAnswers` (`machine_questions.elisa`).
+
+    can SequenceAnswers with Oracle():
+        can SequenceDraws with SeededDraws(&generator, 7, 12):
+            machine: LearnedMachine = try QuestionedMachines::learned(alphabet[:], cases[:], known[:], MachineLimits{})
+    answer: MachineAnswer? = LearnedMachines::answer(&machine, sequence[:])
+
+An answer `a` of the program's is `MachineAnswer.Action(a)` in the machine, and none is `MachineAnswer.Unlabelled`.
+
+Where the answers have no finite machine, as those of a counter, what one more symbol changes in them may have one. `of_changes` and
+`of_differences` learn it, and `sum` adds the changes up along a sequence.
+"""
+include "std:elisacore_rng.elisa"
+include "../internal/teaching/questioning.elisa"
+include "./machines.elisa"
+
+struct AnsweredSequence:
+    symbols: view[i64]
+    # Null where the sequence has none.
+    answer: i64?
+
+struct MachineLimits:
+    # The most answers that are asked for, and the most states.
+    questions: usize = 100000
+    states: usize = 1000
+    # How many random sequences a machine must be right on.
+    checks: usize = 1000
+
+# Draws sequences no longer than `longest` from a seed, the same ones for each machine.
+handler static SeededDraws(generator: mutable Xoshiro256&, seed: u64, longest: usize) for SequenceDraws:
+    def begin() -> void error[MachineError]:
+        generator <- xoshiro256_new(seed)
+    def length() -> usize error[MachineError]:
+        xoshiro256_next_below(generator, longest.u64() + 1).usize()
+    def place(places: usize) -> usize error[MachineError]:
+        xoshiro256_next_below(generator, places.u64()).usize()
+
+module QuestionedMachines:
+    private:
+        handler static NoSums() for AnswerSums:
+            def changed(answer: i64, change: i64) -> i64? error[MachineError]:
+                raise MachineError.Stopped
+            def change(later: i64, earlier: i64) -> i64? error[MachineError]:
+                raise MachineError.Stopped
+
+        struct LaidSequences:
+            symbols: mutable darray[i64]
+            ends: mutable darray[i64]
+            answers: mutable darray[i64]
+
+        # The sequences end to end. Symbols outside of the alphabet lead out of every machine.
+        def laid(sequences: view[AnsweredSequence]) -> LaidSequences error[MachineError] can[Memory.Allocate, Abort.Panic]:
+            for sequence in sequences |laid: LaidSequences = LaidSequences{symbols: [], ends: [], answers: []}| -> laid:
+                laid.symbols.extend(sequence.symbols)
+                laid.ends.push(laid.symbols.count.i64())
+                laid.answers.push(get (try answer_number(sequence.answer)) else Questioning::None)
+
+        def answer_number(answer: i64?) -> i64? error[MachineError]:
+            number: i64 = get answer else return null
+            raise MachineError.Malformed if number < 0 or number >= Questioning::None
+            number
+
+        def lent(laid: LaidSequences&) -> AnsweredSequences:
+            AnsweredSequences{symbols: laid.symbols[:], ends: laid.ends[:], answers: laid.answers[:]}
+
+        def limit(number: usize) -> i64:
+            min(number, 4611686018427387904).i64()
+
+        def rule_of(alphabet: view[i64], limits: MachineLimits) -> MachineRule:
+            MachineRule{alphabet: alphabet, questions: limit(limits.questions), states: limit(limits.states), checks: limit(limits.checks)}
+
+        # A machine whose answers have the numbers that a learned one has.
+        def named(machine: FinishedMachine&) -> LearnedMachine can[Memory.Allocate, Abort.Panic]:
+            answers: darray[i64] = [0 if answer == Questioning::None else answer + 1 for answer in machine.answers]
+            LearnedMachine{held: Machines::made_of(machine.moves[:], answers[:])}
+
+    public:
+        # Learns a machine that is right on the cases and on random sequences. What is `known` is not asked for again. A symbol that
+        # stands in the alphabet more than once is drawn more often. The cases should show the answers that there are: where more than
+        # one is missing from them the search ends early (`Exhausted`), since the answers may have no finite machine.
+        def learned(alphabet: view[i64], cases: view[AnsweredSequence], known: view[AnsweredSequence], limits: MachineLimits) -> LearnedMachine error[MachineError] can[SequenceAnswers, SequenceDraws, Memory.Allocate, Abort.Panic]:
+            rule: MachineRule = rule_of(alphabet, limits)
+            right: LaidSequences = try laid(cases)
+            told: LaidSequences = try laid(known)
+            can AnswerSums with NoSums():
+                made: FinishedMachine = try Questioning::learned(&rule, &(lent(&right)), &(lent(&told)))
+                return named(&made)
+
+        # Learns a machine of what the last symbol of a sequence changes in the answer. `SequenceAnswers` is asked for these changes, and
+        # for the answer itself of the empty sequence. The changes along each case sum to its answer. The cases should end in the
+        # changes that there are, as they show the answers for `learned`.
+        def of_changes(alphabet: view[i64], cases: view[AnsweredSequence], limits: MachineLimits) -> LearnedMachine error[MachineError] can[SequenceAnswers, AnswerSums, SequenceDraws, Memory.Allocate, Abort.Panic]:
+            rule: MachineRule = rule_of(alphabet, limits)
+            sums: LaidSequences = try laid(cases)
+            made: FinishedMachine = try Summing::learned(&rule, &(lent(&sums)))
+            named(&made)
+
+        # The same from the answers themselves. Those to the cases and to what is `known` are not asked for.
+        def of_differences(alphabet: view[i64], cases: view[AnsweredSequence], known: view[AnsweredSequence], limits: MachineLimits) -> LearnedMachine error[MachineError] can[SequenceAnswers, AnswerSums, SequenceDraws, Memory.Allocate, Abort.Panic]:
+            rule: MachineRule = rule_of(alphabet, limits)
+            sums: LaidSequences = try laid(cases)
+            told: LaidSequences = try laid(known)
+            made: FinishedMachine = try Summing::subtracted(&rule, &(lent(&sums)), &(lent(&told)))
+            named(&made)
+
+        # The answer that the changes along a sequence sum to, or null where the machine does not know one or there is none.
+        def sum(machine: LearnedMachine&, sequence: view[i64]) -> i64? error[MachineError] can[AnswerSums, Abort.Panic]:
+            _, total =
+                for symbol in sequence |state: i64 = 0, total: i64 = get action_in(machine, 0) else return null| -> (state, total):
+                    state <- get LearnedMachines::after(machine, state, symbol) else return null
+                    change: i64 = get action_in(machine, state) else return null
+                    total <- get (try AnswerSums.changed(total, change)) else return null
+            total
+
+        # Finds a machine whose states are the answers themselves, without asking: right on every sequence `paid` for, and giving none of
+        # those `refused` its answer. State 0, before any symbol, has none. It tries so many tables at most.
+        def composed(paid: view[AnsweredSequence], refused: view[AnsweredSequence], budget: usize) -> LearnedMachine error[MachineError] can[Memory.Allocate, Abort.Panic]:
+            raise MachineError.Malformed if (any sequence in paid where sequence.answer is null) or (any sequence in refused where sequence.answer is null)
+            right: mutable LaidSequences = try laid(paid)
+            wrong: mutable LaidSequences = try laid(refused)
+            # Answers are numbered from 1 there.
+            right.answers[:] += [1 for _ in paid]
+            wrong.answers[:] += [1 for _ in refused]
+            made: FinishedMachine =
+                most: i64 = (max(most, answer) for answer in right.answers with most: i64 = 0)
+                try Composing::composed(&(lent(&right)), &(lent(&wrong)), most, limit(budget))
+            LearnedMachine{held: Machines::made_of(made.moves[:], made.answers[:])}
+
+    private:
+        def action_in(machine: LearnedMachine&, state: i64) -> i64? can[Abort.Panic]:
+            match LearnedMachines::answer_in(machine, state):
+                MachineAnswer.Action(action): action
+                _: null

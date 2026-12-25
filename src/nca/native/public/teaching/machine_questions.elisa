@@ -1,0 +1,32 @@
+"""
+What learning a machine from answers (`questioned_machines.elisa`) asks of the program. Symbols and answers are numbers of the
+program's, from 0 on and below 2^31 - 1.
+"""
+
+error MachineError:
+    # Numbers do not fit together or a limit is not positive.
+    Malformed
+    # The program can't go on, or answered what was not asked.
+    Stopped
+    # No machine fits, or none was found within the limits.
+    Exhausted
+
+effect SequenceAnswers:
+    # The answer to a sequence, or null where it has none. Each is asked for once.
+    def answer(sequence: view[i64]) -> i64? error[MachineError]
+
+# Answers that add up, such as counts.
+effect AnswerSums:
+    # An answer once a change was made to it, or null where that is nothing.
+    def changed(answer: i64, change: i64) -> i64? error[MachineError]
+    # What changed from an answer to a later one, or null where nothing leads from one to the other.
+    def change(later: i64, earlier: i64) -> i64? error[MachineError]
+
+# Random sequences, on which a machine is tried.
+effect SequenceDraws:
+    # The draws begin anew, for a machine that is learned again.
+    def begin() -> void error[MachineError]
+    # The length of the next sequence.
+    def length() -> usize error[MachineError]
+    # A number below `places`, where the next symbol stands in the alphabet.
+    def place(places: usize) -> usize error[MachineError]
