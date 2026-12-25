@@ -30,6 +30,17 @@ def test_a_memory_of_an_elisa_program_goes_on_in_another_process(program: Path, 
     assert subprocess.run([program, store], timeout=60).returncode == 1  # The store is there and is not made again.
 
 
+@pytest.mark.parametrize("level", ("-O0", "-O2"))
+def test_a_program_tries_its_own_rule_for_keeping_pages(tmp_path: Path, level: str) -> None:
+    compiler = os.getenv("ELISA_STAGE1")
+    if not compiler:
+        pytest.skip("set ELISA_STAGE1 to build the native test program")
+    built = tmp_path / "tried_rules"
+    subprocess.run([compiler, *native.compile_flags(), level, "-emit", "exe", "-o", built,
+                    Path(__file__).with_name("tried_rules.elisa")], check=True, timeout=120)
+    assert subprocess.run([built, tmp_path / "store"], timeout=60).returncode == 0
+
+
 def test_a_memory_that_is_stopped_while_it_writes_has_whole_steps(program: Path, tmp_path: Path) -> None:
     store = tmp_path / "store"
     chance = random.Random(5)

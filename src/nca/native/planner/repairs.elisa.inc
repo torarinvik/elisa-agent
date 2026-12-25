@@ -15,17 +15,8 @@ A way that lacks the fewest connectors is followed first (`NCA.Repair`). Where e
 or where inputs must be used, contracts that complete the route alone are wanted, in place of the way if only one expert may
 be missing and after it otherwise.
 """
+include "../public/planning/repair_errors.elisa"
 include "./gaps.elisa.inc"
-
-error RepairError:
-    # Inputs that must be used go with a single missing expert and no medium.
-    Required
-    # A worth is not a finite number, or there is not one for each contract.
-    Rank
-    # The expert installed first has another contract than the one wanted, or none was installed.
-    Another
-    # The host answers what was not asked.
-    Unasked
 
 struct MissingExpert:
     inputs: darray[i64]
@@ -261,13 +252,22 @@ module Repairs:
         def next(planner: mutable RoutePlanner&, repair: mutable Repair&) -> RepairStep error[PlannerError, RepairError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
             raise RepairError.Unasked if repair.question != RepairQuestion.Nothing
             RoutePlans::rested(planner)
-            member: RepairStep? = growing(&planner.state, repair)
-            get member else try went_on(&planner.state, repair)
+            try next_in(&planner.state, repair)
+
+        # The same for whoever keeps the planner among other things.
+        def next_in(state: mutable PlannerState&, repair: mutable Repair&) -> RepairStep error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+            requires repair.question == RepairQuestion.Nothing
+            member: RepairStep? = growing(state, repair)
+            get member else try went_on(state, repair)
 
         # Says that the expert wanted is the first of those installed since.
         def supplied(planner: RoutePlanner&, repair: mutable Repair&) -> void error[RepairError] can[Memory.Allocate, Abort.Panic]:
+            try supplied_by(&planner.state.rules, repair, repair.installed)
+
+        # Says which of those installed since is the expert wanted.
+        def supplied_by(rules: RuleTable&, repair: mutable Repair&, rule: i64) -> void error[RepairError] can[Memory.Allocate, Abort.Panic]:
             raise RepairError.Unasked if repair.question != RepairQuestion.Expert
-            raise RepairError.Another if repair.installed >= Rules::count(&planner.state.rules) or not has_contract(&planner.state.rules, repair.installed, &repair.way[repair.place])
+            raise RepairError.Another if rule < repair.installed or rule >= Rules::count(rules) or not has_contract(rules, rule, &repair.way[repair.place])
             repair.question <- RepairQuestion.Nothing
             if repair.medium.hub >= 0:
                 repair.medium.members.push(repair.way[repair.place].inputs[0])
@@ -300,7 +300,10 @@ module Repairs:
             repair.single.worths <- worths.clone()
 
         def founded(planner: RoutePlanner&, repair: mutable Repair&, hub: i64) -> void error[RepairError] can[Memory.Allocate, Abort.Panic]:
+            try founded_in(&planner.state.rules, repair, hub)
+
+        def founded_in(rules: RuleTable&, repair: mutable Repair&, hub: i64) -> void error[RepairError] can[Memory.Allocate, Abort.Panic]:
             raise RepairError.Unasked if repair.question != RepairQuestion.Medium
             repair.question <- RepairQuestion.Nothing
             repair.medium.hub <- hub
-            repair.medium.members <- joined(&planner.state.rules, hub)
+            repair.medium.members <- joined(rules, hub)

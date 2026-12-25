@@ -165,7 +165,9 @@ module UnsureSteps:
             taken: UnsureChoice = try decision(&inquiry.state, uses, worths, book, promise, here, shown[:])
             stand(inquiry, here.place, here.open[taken.choice] if taken.choice >= 0 else null)
             answered: mutable darray[Supposed] = [Supposed{hypothesis: Hypothesis.Answer(answers[at]), chance: chance} for at, chance in shown.enumerate()]
-            answered.push(Supposed{hypothesis: Hypothesis.Asking(here.open[taken.choice]), chance: taken.worth}) if taken.choice >= 0 else answered
+            if taken.choice >= 0:
+                answered.push(Supposed{hypothesis: Hypothesis.Asking(here.open[taken.choice]), chance: taken.worth})
+            answered
 
         # What is held at a place, once what led there is recorded.
         def held(inquiry: mutable Inquiry&, habits: AskerHabits, uses: mutable AskingLearning&, book: mutable AskingBook&, read: mutable ReadWorths&, sure: mutable SurenessBook&, promise: mutable PromiseBook&, last: AskedAt?, here: UnsurePlace, answers: view[i64]) -> darray[Supposed] error[AskingError] can[Worths, Memory.Allocate, Abort.Panic]:

@@ -1,0 +1,10 @@
+"""
+What a `Kernel` says that it can be asked (`offered_goals.elisa`).
+"""
+include "../expert_number.elisa"
+
+# A question to an expert: the places of what it is given, and the type of its answer.
+struct OfferedGoal:
+    expert: ExpertNumber
+    inputs: darray[i64]
+    output: darray[u8]

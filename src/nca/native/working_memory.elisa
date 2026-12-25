@@ -78,8 +78,7 @@ def no_reader(kept: mutable KeptMemory&) -> void:
     kept.state.log.reader <- -1
 
 def reader_name(kept: KeptMemory&, reader: i64) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-    row: KeyRow = kept.state.log.readers.rows[reader]
-    kept.state.log.readers.pool.bytes[row.first:row.first + row.count].clone()
+    WorkingStates::reader_name(&kept.state, reader).clone()
 
 def access_count(kept: KeptMemory&) -> i64:
     kept.state.log.rows.count.i64()
@@ -89,7 +88,7 @@ def access_count(kept: KeptMemory&) -> i64:
 def accesses(kept: KeptMemory&, first: i64, count: i64) -> darray[i64] error[RootError] can[Memory.Allocate, Abort.Panic]:
     raise RootError.Conflict if first < 0 or count < 0 or first > kept.state.log.rows.count.i64() - count
     for place in first..<(first + count) |columns: darray[i64] = []| -> columns:
-        access: PageAccess = kept.state.log.rows[(kept.state.log.start + place.usize()) % kept.state.log.rows.count]
+        access: PageAccess = WorkingStates::noted(&kept.state, place.usize())
         columns.extend([access.step, access.channel, access.address, access.reader, 1 if access.resident else 0, 1 if access.wrote else 0])
 
 def paging(kept: KeptMemory&) -> MemoryPaging:
@@ -195,7 +194,8 @@ def candidates(kept: KeptMemory&, cache: i64) -> darray[i64] can[Memory.Allocate
         columns.extend(page.use.last[:])
 
 def scored(kept: mutable KeptMemory&, cache: i64, scores: view[f64]) -> void error[RootError] can[Memory.Allocate, Abort.Panic]:
-    try WorkingStates::scored(&kept.state, cache, scores)
+    raise RootError.Conflict if scores.len.i64() != WorkingStates::held_count(&kept.state, cache)
+    WorkingStates::let_go_scored(&kept.state, cache, scores)
 
 # The channel and address of each page that was read since this was last asked.
 def step_reads(kept: mutable KeptMemory&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:

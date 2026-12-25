@@ -1,0 +1,136 @@
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/planning/kernel_repairs.elisa"
+include "../../../src/nca/native/public/planning/offered_goals.elisa"
+
+"""
+What a `Kernel` asks for where it lacks experts, and what it can be asked, for tests that compare both with Python. Contracts stand
+one a line, `a b -> c`, and types too. Not an interface.
+"""
+
+const Refused: i64 = -1
+
+def lines(text: view[u8]) -> darray[sview] can[Memory.Allocate, Abort.Panic]:
+    parts(text, 10)
+
+# What stands between bytes `mark`, each of which ends a part.
+def parts(text: view[u8], mark: u8) -> darray[sview] can[Memory.Allocate, Abort.Panic]:
+    for place, byte in text.enumerate() |found: darray[sview] = [], start: usize = 0| -> found:
+        if byte == mark:
+            found <- found.push(text[start:place].sview())
+            start <- place + 1
+
+struct ContractLine:
+    inputs: darray[sview]
+    output: sview
+
+# The parts of `a b -> c `, which ends with a blank.
+def contract_of(line: sview) -> ContractLine can[Memory.Allocate, Abort.Panic]:
+    words: darray[sview] = parts(line[:], 32)
+    ContractLine{inputs: words[0:words.count - 2].clone(), output: words[words.count - 1]}
+
+def spelled(output: mutable darray[u8], wanted: Kernels::Contract) -> darray[u8] can[Memory.Allocate]:
+    for input in wanted.inputs |output|:
+        output <- output.extend(input[:])
+        output <- output.push(32)
+    output <- output.extend("-> "[:])
+    output <- output.extend(wanted.output[:])
+    output <- output.push(32)
+    output
+
+# Supplies the contracts that stand in `makes`, and keeps in `said` what was asked for.
+handler static Supplier(makes: view[sview], said: mutable darray[u8]&, made: mutable i64&) for ExpertSupply:
+    def supplied(kernel: mutable Kernel&, scope: Kernels::ScopeNumber, wanted: Kernels::Contract) -> ExpertNumber? error[KernelError] can[Global{Read,Write}]:
+        line: darray[u8] = spelled([], wanted)
+        said.extend(line[:])
+        said.push(10)
+        return null if not (any known in makes where known == line[:].sview())
+        made <- made + 1
+        try (Lacking::installed(kernel, "made.e", made - 1, line[:].sview()) can Global{Read,Write})
+
+    # Any order will do that both sides know.
+    def worth(wanted: Kernels::Contract) -> f64:
+        line: darray[u8] = spelled([], wanted)
+        ((total * 31 + byte.i64()) % 1009 for byte in line with total: i64 = 7).f64()
+
+module Lacking:
+    public:
+        def installed(kernel: mutable Kernel&, prefix: sview, number: i64, line: sview) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            contract: ContractLine = contract_of(line)
+            identity: darray[u8] =
+                start: darray[u8] = prefix[:].clone()
+                with_number(start, number)
+            try (Kernels::install_own(kernel, Kernels::OwnExpert{identity: identity[:].sview(), version: "1", inputs: contract.inputs, output: contract.output, effects: []}) can Global{Read,Write})
+
+        def with_number(output: mutable darray[u8], number: i64) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            digits: darray[u8] =
+                while true |digits: darray[u8] = [], left: i64 = number| -> digits:
+                    digits <- digits.push((48 + left % 10).u8())
+                    left <- left / 10
+                    break if left == 0
+            output <- output.extend([digits[digits.count - 1 - place] for place in 0..<digits.count])
+            output
+
+        def library(contracts: view[sview]) -> Kernel error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+            for number, line in contracts.enumerate() |kernel|:
+                _ = try (installed(&kernel, "example.e", number.i64(), line) can Global{Read,Write})
+            move kernel
+
+        # Adds the references of the experts that a plan asks, in the order of its steps.
+        def experts_said(kernel: Kernel&, plan: Kernels::PlanNumber, said: mutable darray[u8]&) -> void error[KernelError] can[Memory.Allocate, Abort.Panic]:
+            for step in try Kernels::steps(kernel, plan) |said|:
+                if step.kind is Kernels::StepKind.Expert(expert):
+                    said.extend(Kernels::manifest(kernel, expert).identity[:])
+                    said.push(32)
+
+def supplied_in(kernel: mutable Kernel&, goal: Kernels::Goal, terms: RepairTerms, makes: view[sview], said: mutable darray[u8]&) -> KernelRepair error[KernelError, RepairError] can[Memory{Allocate,Release}, Abort.Panic, Global{Read,Write}]:
+    made: mutable i64 = 0
+    can ExpertSupply with Supplier(makes, said, &made):
+        return try (KernelRepairs::repaired(kernel, goal, terms) can Global{Read,Write})
+
+# What was asked for, a line each, and then the experts of the plan, or `none`.
+def repaired(contracts: view[sview], makes: view[sview], given: view[sview], wanted: sview, terms: RepairTerms, required: view[i64], said: mutable darray[u8]&) -> void error[KernelError, RepairError] can[Memory{Allocate,Release}, Abort.Panic, Global{Read,Write}]:
+    kernel: mutable Kernel = try (Lacking::library(contracts) can Global{Read,Write})
+    repair: KernelRepair = |kernel, said|
+        try (supplied_in(&kernel, Kernels::Goal{inputs: given, output: wanted, required: required}, terms, makes, said) can Global{Read,Write})
+    if repair.plan is plan:
+        try Lacking::experts_said(&kernel, plan, said)
+    else:
+        said.extend("none"[:])
+
+# `limits` has the attempts, how many may be missing, the inputs, whether the program ranks and whether it has media. The length of
+# what was said, or -1 where the repair was refused.
+def kernel_repairs(contracts: view[u8], makes: view[u8], given: view[u8], wanted: cstr, media: view[u8], limits: view[i64], required: view[i64], output: mutable view[u8]) -> i64 can[Memory{Allocate,Release}, Abort.Panic, Global{Read,Write}]:
+    types: darray[sview] = lines(media)
+    terms: RepairTerms = RepairTerms{attempts: limits[0], missing: limits[1], inputs: limits[2], ranked: limits[3] != 0, media: types[:] if limits[4] != 0 else null}
+    said: mutable darray[u8] = []
+    catch (repaired(lines(contracts)[:], lines(makes)[:], lines(given)[:], wanted[:], terms, required, &said) can Global{Read,Write}):
+        _:
+            output[0:said.len] <- said
+            said.count.i64()
+        error _: Refused
+
+# Each question on a line: the number of the expert, the places of its inputs and the type of its answer.
+def offered(contracts: view[sview], given: view[sview], tries: i64?) -> darray[u8] error[KernelError] can[Memory{Allocate,Release}, Abort.Panic, Global{Read,Write}]:
+    offers: darray[OfferedGoal] =
+        kernel: mutable Kernel = try (Lacking::library(contracts) can Global{Read,Write})
+        try (OfferedGoals::offered(&kernel, given, tries: tries) can Global{Read,Write})
+    for offer in offers |said: darray[u8] = []| -> said:
+        said <- Lacking::with_number(said, offer.expert.number)
+        said <- said.push(32)
+        for place in offer.inputs |said|:
+            said <- Lacking::with_number(said, place)
+            said <- said.push(32)
+        said <- said.extend(offer.output[:])
+        said <- said.push(10)
+
+def kernel_offers(contracts: view[u8], given: view[u8], tries: i64, output: mutable view[u8]) -> i64 can[Memory{Allocate,Release}, Abort.Panic, Global{Read,Write}]:
+    catch (offered(lines(contracts)[:], lines(given)[:], tries if tries >= 0 else null) can Global{Read,Write}):
+        said:
+            output[0:said.len] <- said
+            said.count.i64()
+        error _: Refused
+
+export fn repairs(contracts: view[u8], makes: view[u8], given: view[u8], wanted: cstr, media: view[u8], limits: view[i64], required: view[i64], output: mutable view[u8]) -> i64 = kernel_repairs
+export fn offers(contracts: view[u8], given: view[u8], tries: i64, output: mutable view[u8]) -> i64 = kernel_offers

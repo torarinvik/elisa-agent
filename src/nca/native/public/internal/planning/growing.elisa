@@ -1,0 +1,8 @@
+"""
+Not an interface: programs neither include this file nor name anything it brings, which changes without notice.
+
+What a `Kernel` lacks for a goal, and what it can be asked.
+"""
+include "../hosting.elisa"
+include "../../../runtime/repaired_kernels.elisa.inc"
+include "../../../runtime/offered_goals.elisa.inc"

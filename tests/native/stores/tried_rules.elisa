@@ -1,0 +1,134 @@
+"""
+A program that tries a rule of its own for which pages a memory keeps, and reads what the memory noted (see
+test_working_memories.py):
+
+    tried_rules STORE      make STORE and use a memory on it
+
+It exits with the number of the first check that fails.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "channel_store.elisa"
+include "memory/working.elisa"
+include "memory/lessons.elisa"
+
+const Identity: u64 = 12
+const Pages: i64 = 3
+const Steps: i64 = 30
+const Window: i64 = 10
+# What a miss counts one step later.
+const Fade: f64 = 0.9
+
+# The page touched last leaves first, which suits pages that are read in turn.
+handler static NewestFirst() for PageScores:
+    def scored(pages: view[MemoryPage], step: i64) -> darray[f64]:
+        [(page.use.last[0] if page.use.recalled > 0 else page.use.written).f64() for page in pages]
+
+def is_page(memory: mutable WorkingMemory&, page: i64) -> bool error[MemoryError] can[StoreAccess, Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe.PointerCast]:
+    bytes: darray[u8] = get (try WorkingMemories::at(memory, 0, page)) else return false
+    bytes.count == 1 and bytes[0].i64() == page
+
+# Reads a page and ends the step.
+def reading(memory: mutable WorkingMemory&, page: i64) -> void error[MemoryError] can[StoreAccess, Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe.PointerCast]:
+    raise MemoryError.OtherType if not (try is_page(memory, page))
+    can PageScores with NewestFirst():
+        WorkingMemories::make_room(memory)
+    _ = try WorkingMemories::advanced(memory)
+
+def reader_of(step: i64) -> sview?:
+    return null if step % 3 == 0
+    "odd" if step % 2 == 1 else "even"
+
+# Three pages, of which two have room, are read in turn.
+def taken_in_turn(memory: mutable WorkingMemory&) -> i64 error[MemoryError] can[StoreAccess, Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe.PointerCast]:
+    for step in 0..<Steps |memory, before: i64 = 0| -> WorkingMemories::paging(memory).misses - before:
+        before <- WorkingMemories::paging(memory).misses if step == Steps - 9 else before
+        WorkingMemories::read_as(memory, reader_of(WorkingMemories::step(memory)))
+        try reading(memory, step % Pages)
+
+def near(left: f64, right: f64) -> bool:
+    left - right < 0.000000001 and right - left < 0.000000001
+
+# The page touched longest ago is always the next one, so the fixed rule misses each. The other keeps the first two pages.
+def counted(memory: WorkingMemory&) -> bool can[Abort.Panic]:
+    expected: (rule: f64, fixed: f64) =
+        for step in 0..<Steps |rule: f64 = 0.0, fixed: f64 = 0.0| -> (rule, fixed):
+            rule <- Fade * rule + (1.0 if step < Pages or step % Pages == Pages - 1 else 0.0)
+            fixed <- Fade * fixed + 1.0
+    missed: GuardedMisses = get WorkingMemories::misses(memory) else return false
+    missed.followed and near(missed.rule, expected.rule) and near(missed.fixed, expected.fixed)
+
+def named_right(memory: WorkingMemory&, access: MemoryAccess) -> bool can[Memory.Allocate, Abort.Panic]:
+    expected: sview = get reader_of(access.touch.step) else return access.reader == null
+    number: i64 = get access.reader else return false
+    WorkingMemories::reader_name(memory, number)[:].sview() == expected
+
+# Whether an access is the reading of the page whose turn it was.
+def in_turn(memory: WorkingMemory&, access: MemoryAccess, step: i64) -> bool can[Memory.Allocate, Abort.Panic]:
+    touch: PageTouch = access.touch
+    touch.step == step and touch.channel == 0 and touch.written == step % Pages and not touch.wrote and named_right(memory, access)
+
+# The last six readings, two of each page. One page of the three never has room.
+def noted(memory: WorkingMemory&, accesses: view[MemoryAccess]) -> i32 can[Memory.Allocate, Abort.Panic]:
+    return 20 if accesses.len != 6
+    for place, access in accesses.enumerate():
+        return 21 if not in_turn(memory, access, WorkingMemories::step(memory) - 6 + place.i64())
+        return 22 if access.resident != accesses[(place + Pages.usize()) % 6].resident
+    0 if (count access in accesses where not access.resident) == 2 else 23
+
+# Each page waited three steps for its second reading, and nobody knows how long the next wait will be.
+def learned(accesses: view[MemoryAccess], end: i64) -> bool error[LessonError] can[Memory.Allocate, Abort.Panic]:
+    lessons: darray[PageLesson] =
+        touches: darray[PageTouch] = [access.touch for access in accesses]
+        try PageLessons::drawn(touches[:], end)
+    lessons.count == 6 and (all lesson in lessons[0:3] where lesson.known and lesson.wait == Pages) and not (any lesson in lessons[3:6] where lesson.known)
+
+def remembered(memory: WorkingMemory&) -> i32 can[Memory.Allocate, Abort.Panic]:
+    accesses: darray[MemoryAccess] = WorkingMemories::accesses(memory)
+    status: i32 = noted(memory, accesses[:])
+    status if status != 0 else 0 if (try learned(accesses[:], WorkingMemories::step(memory)) else false) else 24
+
+def follows(memory: WorkingMemory&) -> bool can[Abort.Panic]:
+    missed: GuardedMisses = get WorkingMemories::misses(memory) else return false
+    missed.followed and missed.rule < missed.fixed
+
+# A memory anew tries the same rule from the start, until it is told to keep pages by one rule alone.
+def forgets(memory: WorkingMemory&) -> bool error[MemoryError] can[StoreAccess, Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe.PointerCast]:
+    begun: mutable WorkingMemory = try WorkingMemories::anew(memory)
+    fresh: bool =
+        missed: GuardedMisses = get WorkingMemories::misses(&begun) else return false
+        not missed.followed and missed.rule == 0.0 and missed.fixed == 0.0
+    WorkingMemories::keep_by(&begun, KeepingRule.Recent)
+    fresh and WorkingMemories::misses(&begun) == null
+
+def tried(memory: mutable WorkingMemory&) -> i32 error[MemoryError] can[StoreAccess, Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe.PointerCast]:
+    return 10 if (try WorkingMemories::channel(memory, "facts", null, true)) != 0
+    for page in 0..<Pages |memory|:
+        try WorkingMemories::write(memory, 0, [page.u8()][:])
+        _ = try WorkingMemories::advanced(memory)
+    return 11 if WorkingMemories::misses(memory) != null
+    WorkingMemories::guard_by(memory, KeepingRule.Asked, window: Window)
+    return 12 if (try taken_in_turn(memory)) != 3
+    return 13 if not counted(memory) or not follows(memory)
+    remembered(memory)
+
+# One page alone is read now, which the rule on trial would always have let go.
+def given_up(memory: mutable WorkingMemory&) -> i32 error[MemoryError] can[StoreAccess, Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe.PointerCast]:
+    for _ in 0..<Steps |memory|:
+        try reading(memory, 2)
+    return 14 if follows(memory)
+    0 if (try forgets(memory)) else 15
+
+def used(path: cstr) -> i32 error[MemoryError] can[StoreAccess, Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe.PointerCast]:
+    memory: mutable WorkingMemory = try WorkingMemories::opened(path, MemoryLimits{entries: 2, recalled: 6})
+    status: i32 = try tried(&memory)
+    status if status != 0 else (try given_up(&memory))
+
+def main(count: i32, given: mutable void&) -> i32 can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}]:
+    return 1 if count != 2
+    path: cstr = given.cast[mutable cstr&&][1].cast[cstr]
+    can StoreAccess with StoreAccesses::Unrestricted():
+        _ = try ChannelStores::created(path, Identity, 1000000) else return 2
+        catch used(path):
+            status: return status
+            error _: return 3

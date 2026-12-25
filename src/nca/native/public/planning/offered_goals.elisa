@@ -1,0 +1,45 @@
+"""
+What a `Kernel` can be asked with what a program has (THEORY §20): each expert that takes some of it, with which of it, and what it
+would give. A program that does not know its goal yet chooses among these, for instance by what each is worth to it
+(`choosing/action_offers.elisa`).
+
+    offers: darray[OfferedGoal] = try OfferedGoals::offered(&kernel, types[:])
+    plan: Kernels::PlanNumber? = try OfferedGoals::plan(&kernel, types[:], offers[0])
+    ...
+    given: darray[Kernels::Value] = OfferedGoals::values(have[:], offers[0])
+    answer: Kernels::Answer = try Kernels::run(&kernel, plan, given[:], Allowance{calls: 10})
+
+An expert whose types have variables is offered with every choice for them that the program's values allow. That it is offered does
+not say that somebody can fill its slots: `plan` says that. Types that the program has several values of are given several times.
+
+`experts` lists those that do exactly the same work, the cheapest first, as the rungs of a ladder (`decoding/ladder_climbs.elisa`).
+"""
+include "../kernel.elisa"
+include "../internal/planning/growing.elisa"
+include "./offer_types.elisa"
+
+module OfferedGoals:
+    public:
+        # The questions that these types allow. Experts without inputs come first, then those whose first input has the form of the
+        # first type, and so on. `most` ends the search after so many questions, and `tries` after so many experts and values looked at.
+        def offered(kernel: mutable Kernel&, given: view[sview], most: i64? = null, tries: i64? = null, scope: Kernels::ScopeNumber = Kernels::shared()) -> darray[OfferedGoal] error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            requires (get most else 0) >= 0 and (get tries else 0) >= 0
+            raise KernelError.Unknown if not KernelLibrary::has_scope(&kernel.held, scope.number)
+            try (KernelLibrary::offered(&kernel.held, scope.number, given, most, tries) can Global{Read,Write})
+
+        # The plan that asks the offered expert, for values of the types that it is offered with, in that order. Null where nobody
+        # can fill a slot of it.
+        def plan(kernel: mutable Kernel&, given: view[sview], offer: OfferedGoal, scope: Kernels::ScopeNumber = Kernels::shared()) -> Kernels::PlanNumber? error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            raise KernelError.Unknown if not KernelLibrary::has_scope(&kernel.held, scope.number)
+            raise KernelError.Input if any place in offer.inputs where place < 0 or place >= given.len.i64()
+            inputs: darray[sview] = [given[place] for place in offer.inputs]
+            try (KernelLibrary::planned_by(&kernel.held, scope.number, offer.expert, Kernels::Goal{inputs: inputs[:], output: offer.output[:].sview()}) can Global{Read,Write})
+
+        # Those of a program's values that the offered expert takes.
+        def values[@owner](have: view[Kernels::Value] @owner, offer: OfferedGoal) -> darray[Kernels::Value] @owner can[Memory.Allocate, Abort.Panic]:
+            [have[place] for place in offer.inputs]
+
+        # The experts of a scope that take exactly these types and give this one, the cheapest first.
+        def experts(kernel: Kernel&, inputs: view[sview], output: sview, scope: Kernels::ScopeNumber = Kernels::shared()) -> darray[ExpertNumber] error[KernelError] can[Memory.Allocate, Abort.Panic]:
+            raise KernelError.Unknown if not KernelLibrary::has_scope(&kernel.held, scope.number)
+            KernelLibrary::experts_for(&kernel.held, scope.number, inputs, output)

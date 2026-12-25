@@ -607,6 +607,17 @@ Python kernel.
 `ResultCache` holds of experts which `Kernels::identify` gave a name for their content. A run asks for them through the effect
 `AnswerStore` ([`runtime/answer_store.elisa.inc`](src/nca/native/runtime/answer_store.elisa.inc)); one that is found is no call.
 
+`KernelRepairs` in [`public/planning/kernel_repairs.elisa`](src/nca/native/public/planning/kernel_repairs.elisa) gets the experts that a
+`Kernel` lacks for a goal (§20.9). The repair is the planner's
+([`planner/repairs.elisa.inc`](src/nca/native/planner/repairs.elisa.inc)), on a scope of the kernel
+([`runtime/repaired_kernels.elisa.inc`](src/nca/native/runtime/repaired_kernels.elisa.inc)); the program loads, learns or fetches each expert in
+a handler of `ExpertSupply`. It founds media as `nca.planner.gaps.medium` does, with the same types.
+`OfferedGoals` in [`public/planning/offered_goals.elisa`](src/nca/native/public/planning/offered_goals.elisa) says what a kernel can be asked with
+the types that a program has, and makes the plan that asks one certain expert. `PlanProcesses` in
+[`public/runs/plan_processes.elisa`](src/nca/native/public/runs/plan_processes.elisa) carries a state on from event to event by a plan and has a
+saved form. `tests/native/kernel/growing.elisa` is a program that uses all three, and `test_growing_kernels.py` compares repairs and offers
+with the Python planner on random contracts.
+
 **Routes that change without harm.** `PlanRoutes` in [`public/routes/plan_routes.elisa`](src/nca/native/public/routes/plan_routes.elisa)
 keeps which plan of a `Kernel` answers for a signature (§43.4, §43.5, §43.7). What a route is known to do well is what trusted issuers
 attest of it (`Attestations::retained`), asked for anew at each change; where a case is attested no longer, the route goes on and
@@ -911,8 +922,8 @@ are internal: they move and change without notice, and no package includes them.
   `block_libraries.elisa` has blocks in a folder that are added and never changed, with who reads them, and parts that do
   change, a stated number of each in memory (with `block_errors.elisa`). `key_indexes.elisa` finds the names whose vectors
   are nearest a query, and `joining_blocks.elisa` makes a new expert on blocks that others read.
-  `working.elisa` has working memory itself: channels by step or key, in memory or paged to a store, pins, notes and the rule by
-  which pages leave. `typed_channels.elisa` gives its channels types of the program's own, and `kernel_channels.elisa` has a
+  `working.elisa` has working memory itself: channels by step or key, in memory or paged to a store, pins, notes, the rule by
+  which pages leave, a new one tried beside a fixed one, and who read what. `typed_channels.elisa` gives its channels types of the program's own, and `kernel_channels.elisa` has a
   `Kernel` answer from what they hold and writes the answer to one.
   [`public/beliefs`](src/nca/native/public/beliefs) has beliefs that evidence revises and that go to bytes:
   `alternative_answers.elisa`, how often each alternative of an expert is right, and answers that alternatives
@@ -941,6 +952,7 @@ are internal: they move and change without notice, and no package includes them.
   [`public/planning`](src/nca/native/public/planning) has plans of the program's own actions:
   `contingent_models.elisa`, a finite model of what actions may lead to and show, and plans that branch on it.
   `composed_plans.elisa` makes a plan of a `Kernel` from steps that the program spells out, with the parts that fill the slots of an expert, or for a single expert.
+  `kernel_repairs.elisa` gets the experts that a `Kernel` lacks for a goal, and `offered_goals.elisa` says what it can be asked.
   `type_texts.elisa` reads types as contracts write them: their parts and variables, their instances, and what makes
   a pattern a given type or two types one. The contracts of `nca.abi` ask it through the kernel `contracts`.
   [`public/choosing`](src/nca/native/public/choosing) has the order in which a program asks its own experts:

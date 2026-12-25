@@ -1,0 +1,115 @@
+"""
+A `Kernel` that gets what it lacks for a goal (THEORY §20.9; `NCA.Repair`, `NCA.founded_medium`).
+
+Where no installed experts lead to a goal, `repaired` finds a way that lacks the fewest, and asks the program for each expert on
+it by the effect `ExpertSupply`. The program may load it, learn it from examples and test it, or fetch it, and installs it; the
+repair then goes on until there is a plan. What the program has not got is not asked for again, and a way around it is tried.
+
+    can ExpertSupply with Workshop(...):
+        repair: KernelRepair = try KernelRepairs::repaired(&kernel, goal, RepairTerms{attempts: 20})
+        if repair.plan is plan:
+            answer: Kernels::Answer = try Kernels::run(&kernel, plan, given[:], Allowance{calls: 100})
+
+What was installed stays, also where no plan came of it, and so does every plan that was found before.
+
+A way passes only through types that the goal or an installed expert names. An expert that asks others in its course goes on without
+an answer where nobody can give one: what it asks is no goal of a repair.
+
+Where nothing leads to a goal, a repair may found a *medium* on it: a type of its own, joined to the goal both ways, into which
+every type in `RepairTerms.media` is then to be led. Later goals that are led to the same types share it.
+"""
+include "../kernel.elisa"
+include "../packages/package_objects.elisa"
+include "../internal/planning/growing.elisa"
+include "./repair_errors.elisa"
+
+# How much a repair may ask of the program.
+struct RepairTerms:
+    # How many experts it may ask for.
+    attempts: i64 = 8
+    # How many a way may lack at once, each with one input.
+    missing: i64 = 1
+    # How many inputs an expert may have that is the only one a way lacks.
+    inputs: i64 = 1
+    # Whether the program says what each expert is worth that would be enough by itself (`ExpertSupply.worth`). The one worth most
+    # is asked for first.
+    ranked: bool = false
+    # The types to lead into a medium, where one may be founded.
+    media: view[sview]? = null
+
+# What came of a repair.
+struct KernelRepair:
+    # The plan for the goal, or null where the program could not give what it takes.
+    plan: Kernels::PlanNumber?
+    # The experts that the program supplied, as they were asked for.
+    supplied: darray[ExpertNumber]
+    # How many it was asked for.
+    requests: i64
+    # The type of the medium that was founded, and the experts that join it to the goal, if one was.
+    medium: darray[u8]?
+    joining: darray[ExpertNumber]
+
+effect ExpertSupply:
+    # Has an expert with this contract enter the scope of the kernel, and gives its number, or null where there is none to be had.
+    # Others may come in with it.
+    def supplied(kernel: mutable Kernel&, scope: Kernels::ScopeNumber, wanted: Kernels::Contract) -> ExpertNumber? error[KernelError]
+    # What an expert with this contract would be worth. Asked only where the terms are `ranked`.
+    def worth(wanted: Kernels::Contract) -> f64
+
+module KernelRepairs:
+    public:
+        # Finds the plan for a goal, and has the program supply the experts that it takes. Goals that name inputs which must be used
+        # go with `missing: 1` and without media (`RepairError.Required`).
+        def repaired(kernel: mutable Kernel&, goal: Kernels::Goal, terms: RepairTerms = RepairTerms{}, scope: Kernels::ScopeNumber = Kernels::shared()) -> KernelRepair error[KernelError, RepairError] can[ExpertSupply, Memory{Allocate,Release}, Abort.Panic, Global{Read,Write}]:
+            requires terms.attempts >= 0 and terms.missing >= 1 and terms.inputs >= 1
+            raise KernelError.Unknown if not KernelLibrary::has_scope(&kernel.held, scope.number)
+            repair: mutable Repair = |kernel|
+                limits: RepairLimits = RepairLimits{attempts: terms.attempts, missing: terms.missing, arity: terms.inputs, ranked: terms.ranked}
+                try (KernelLibrary::repair_begun(&kernel.held, scope.number, goal, limits, terms.media) can Global{Read,Write})
+            result: KernelRepair = |kernel, repair|
+                try (gone_through(kernel, scope, goal, &repair) can Global{Read,Write})
+            result
+
+        # The type of the medium that is founded on a type: the same for every kernel.
+        def medium_of(founder: sview) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            bytes: darray[u8] =
+                meaning: darray[u8] =
+                    for part in ["A shared medium founded on ", founder, ": its values are those of ", founder, "."] |meaning: darray[u8] = []| -> meaning:
+                        meaning.extend(part[:])
+                try PackageObjects::written(PackageObject.Constructor(ConstructorObject{name: "medium", version: "1.0.0", arity: 0, meaning: meaning[:].sview(), refines: []})) else panic("a medium's type can be written")
+            none: sview[1] = [""]
+            PackageObjects::type_of(PackageObjects::reference(bytes[:])[:].sview(), none[0:0])
+
+    private:
+        def gone_through(kernel: mutable Kernel&, scope: Kernels::ScopeNumber, goal: Kernels::Goal, repair: mutable Repair&) -> KernelRepair error[KernelError, RepairError] can[ExpertSupply, Memory{Allocate,Release}, Abort.Panic, Global{Read,Write}]:
+            while true |kernel, repair, supplied: darray[ExpertNumber] = [], joining: darray[ExpertNumber] = []|:
+                step: KernelRepairStep = |kernel, repair|
+                    try KernelLibrary::repair_next(&kernel.held, scope.number, repair)
+                match step:
+                    KernelRepairStep.Wanted(contract):
+                        expert: ExpertNumber? = |kernel, repair|
+                            try (asked(kernel, scope, contract, repair) can Global{Read,Write})
+                        supplied <- supplied.push(expert) if expert is expert
+                    KernelRepairStep.Ranking(contracts):
+                        worths: darray[f64] = [ExpertSupply.worth(contract) for contract in contracts]
+                        try Repairs::ranked(repair, worths[:])
+                    KernelRepairStep.Founding:
+                        joining <- |kernel, repair|
+                            medium: darray[u8] = medium_of(goal.output)
+                            into, back = try (KernelLibrary::repair_founded(&kernel.held, scope.number, repair, goal.output, medium[:].sview()) can Global{Read,Write})
+                            [into, back]
+                    KernelRepairStep.Ended:
+                        return KernelRepair{
+                            plan: try (Kernels::plan(kernel, goal, scope) can Global{Read,Write}), supplied: supplied, requests: repair.requests,
+                            medium: medium_of(goal.output) if joining.count > 0 else null, joining: joining}
+            panic("a repair ends")
+
+        # Asks the program for an expert and tells the repair what came of it.
+        def asked(kernel: mutable Kernel&, scope: Kernels::ScopeNumber, wanted: Kernels::Contract, repair: mutable Repair&) -> ExpertNumber? error[KernelError, RepairError] can[ExpertSupply, Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            expert: ExpertNumber? = |kernel|
+                try ExpertSupply.supplied(kernel, scope, wanted)
+            if expert is expert:
+                try KernelLibrary::repair_supplied(&kernel.held, scope.number, repair, expert)
+            else:
+                try Repairs::refused(repair)
+            expert
