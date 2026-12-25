@@ -212,13 +212,13 @@ class IndexedRecords:
             if missing(page):
                 raise KeyError(wanted[kernel.request_place(request)])
 
-    def payload_columns(self, references: Sequence[Ref], *parts: slice, filled: bool = False) -> Iterator[tuple[Column, ...]]:
+    def payload_columns(self, references: Sequence[Ref], *parts: slice, filled: str = "") -> Iterator[tuple[Column, ...]]:
         """Parts of verified payloads in get_many order with the same page limits: for each page the bytes of every part,
-        end to end, and where those of each record end. With ``filled`` a record that has nothing in a part is refused."""
+        end to end, and where those of each record end. ``filled`` says why no part of a record may be empty, if so."""
         kernel = self.store._kernel
         for page in self._pages(references, kernel.next_columns, kernel.columns_missing, parts):
             if filled and kernel.columns_empty(page):
-                raise ValueError("a record has no bytes in a part that was asked for")
+                raise ValueError(filled)
             if kernel.columns_count(page):
                 yield tuple(map(_column, kernel.page_columns(page)))
                 self._check_reader()
