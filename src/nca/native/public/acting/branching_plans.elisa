@@ -1,0 +1,93 @@
+"""
+Plans that branch on what is seen, in a world of the program's own (THEORY §89.2): an action, then a plan for each outcome that it
+may show. The program weighs places, each a world with a state in it, and says in handlers what an action does in a place and what
+a belief is worth where the plan ends (`branching_worlds.elisa`).
+
+    plans: mutable Branches = try BranchingPlans::opened(actions, 100000)
+    can BranchingWorld with Doors():
+        can BranchingHorizon with Nothing():
+            plan: BranchNode = try BranchingPlans::planned(&plans, places[:], weights[:], 3)
+            step: PlannedStep = BranchingPlans::step(&plans, plan)
+
+Plans are kept, and equal beliefs with as many steps to go share one, so that planning again after an outcome costs little.
+`planning/contingent_models.elisa` does the same for a world that is written down as tables.
+"""
+include "./branching_worlds.elisa"
+include "../internal/acting/branches.elisa"
+
+struct BranchNode:
+    number: usize
+
+struct PlannedBranch:
+    outcome: usize
+    chance: f64
+    # What to do once the outcome is seen.
+    plan: BranchNode
+
+struct PlannedStep:
+    # Null where the plan does nothing: it looks no further ahead, or no action has a worth.
+    action: usize?
+    worth: f64
+    branches: darray[PlannedBranch]
+
+# A belief once an outcome was seen, and the chance of that.
+struct SeenBelief:
+    outcome: usize
+    chance: f64
+    places: darray[usize]
+    weights: darray[f64]
+
+struct SeenBeliefs:
+    # What the action is expected to pay.
+    reward: f64
+    # In the order in which the outcomes were met.
+    after: darray[SeenBelief]
+
+module BranchingPlans:
+    public:
+        # Plans over so many actions, which may weigh `budget` places in all. A step later counts `discount` as much. Of two plans
+        # worth the same the first action wins.
+        def opened(actions: usize, budget: usize, discount: f64 = 1.0) -> Branches error[BranchingError] can[Memory.Allocate, Abort.Panic]:
+            raise BranchingError.Malformed if actions > ShownBeliefs::Most.usize() or budget > 9223372036854775807
+            try BranchPlans::opened(actions.i64(), budget.i64(), discount)
+
+        # The best plan from a belief, so many steps ahead.
+        def planned(plans: mutable Branches&, places: view[usize], weights: view[f64], depth: usize) -> BranchNode error[BranchingError] can[BranchingWorld, BranchingHorizon, Memory.Allocate, Abort.Panic]:
+            raise BranchingError.Malformed if depth > ShownBeliefs::Most.usize()
+            BranchNode{number: (try BranchPlans::planned(plans, places, weights, depth.i64())).usize()}
+
+        # What a plan begins with. `plan` comes from `planned` or from such a step.
+        def step(plans: Branches&, plan: BranchNode) -> PlannedStep can[Memory.Allocate, Abort.Panic]:
+            requires plan.number < plans.nodes.best.count and plans.nodes.best[plan.number] != BranchPlans::Open
+            first, end = BranchPlans::shown_after(plans, plan.number.i64())
+            PlannedStep{
+                action: action_of(plans.nodes.best[plan.number]), worth: plans.nodes.worths[plan.number],
+                branches: [PlannedBranch{outcome: plans.edges.outcomes[edge].usize(), chance: plans.edges.chances[edge], plan: BranchNode{number: plans.edges.children[edge].usize()}} for edge in first..<end]}
+
+        # How many places were weighed.
+        def weighed(plans: Branches&) -> usize:
+            plans.calls.usize()
+
+        # What following a policy from a belief is worth over some steps. In each world weighed it acts on the belief that it would
+        # then hold, narrowed by what it sees.
+        def followed(places: view[usize], weights: view[f64], steps: usize, discount: f64 = 1.0) -> f64 error[BranchingError] can[BranchingWorld, BranchingPolicy, Memory.Allocate, Abort.Panic]:
+            raise BranchingError.Malformed if steps > ShownBeliefs::Most.usize()
+            try BranchPlans::followed(places, weights, steps.i64(), discount)
+
+        # What an action may show from a belief, and the belief that each outcome leaves.
+        def outcomes(places: view[usize], weights: view[f64], action: usize) -> SeenBeliefs error[BranchingError] can[BranchingWorld, Memory.Allocate, Abort.Panic]:
+            raise BranchingError.Malformed if places.len != weights.len or action > ShownBeliefs::Most.usize()
+            moves: mutable ShownMoves = ShownBeliefs::moves()
+            split: mutable SplitBelief = ShownBeliefs::split()
+            try ShownBeliefs::split_by(&split, &moves, places, weights, action.i64())
+            SeenBeliefs{reward: split.reward, after: [seen(&split, &moves, group) for group in 0..<split.groups.count]}
+
+    private:
+        def action_of(best: i64) -> usize?:
+            return null if best < 0
+            best.usize()
+
+        def seen(split: SplitBelief&, moves: ShownMoves&, group: usize) -> SeenBelief can[Memory.Allocate, Abort.Panic]:
+            belief: mutable HeldBelief = ShownBeliefs::held()
+            ShownBeliefs::gather(&belief, split, moves, group.i64())
+            SeenBelief{outcome: split.groups[group].outcome.usize(), chance: split.groups[group].chance, places: belief.places.clone(), weights: belief.weights.clone()}

@@ -5,15 +5,8 @@ Each sequence paid for has an answer, numbered from 1. The machine starts in sta
 answer held so far to another (NCA.answers_serve_as_states). The moves are searched depth first in the order in which the
 shortest sequences meet them, one that keeps the answer tried first.
 """
+include "../public/teaching/machine_questions.elisa"
 include "./merging.elisa.inc"
-
-error MachineError:
-    # Numbers do not fit together or a limit is not positive.
-    Malformed
-    # The caller could not go on, or answered what was not asked.
-    Stopped
-    # No machine fits, or none was found within the limits.
-    Exhausted
 
 # Sequences and the answer of each. Sequence r is `symbols[ends[r - 1]:ends[r]]`.
 struct AnsweredSequences:

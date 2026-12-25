@@ -3,44 +3,46 @@ include "./acting/python_plans.elisa.inc"
 
 # Ends the list of plans with the best one from a belief, made from the caller's class. What a kernel answers is the
 # caller's already, so new objects go into the caller's containers.
-def planned(branches: mutable Branches&, asked: py::Object, make: py::Object, belief: py::Object, depth: i64, plans: py::Object) -> void error[ShowingError] can[Memory.Allocate, Abort.Panic]:
+def planned(branches: mutable Branches&, asked: py::Object, make: py::Object, belief: py::Object, depth: i64, plans: py::Object) -> void error[BranchingError] can[Memory.Allocate, Abort.Panic]:
     caller: BranchObjects = try objects(asked)
     weighed: ReadBelief = try read(caller, belief)
-    can ShowingCaller with ShownPython(caller):
-        root: i64 = try BranchPlans::planned(branches, weighed.places[:], weighed.weights[:], depth)
-        catch Foresight::list_tree(branches, caller, make, root, plans):
-            _: return
-            error _: raise ShowingError.Stopped
+    can BranchingWorld with PythonMoves(caller):
+        can BranchingHorizon with PythonHorizon(caller):
+            root: i64 = try BranchPlans::planned(branches, weighed.places[:], weighed.weights[:], depth)
+            catch Foresight::list_tree(branches, caller, make, root, plans):
+                _: return
+                error _: raise BranchingError.Stopped
 
 def calls(branches: Branches&) -> i64:
     branches.calls
 
 # What following the caller's policy from a belief is worth.
-def followed(asked: py::Object, belief: py::Object, steps: i64, discount: f64) -> f64 error[ShowingError] can[Memory.Allocate, Abort.Panic]:
+def followed(asked: py::Object, belief: py::Object, steps: i64, discount: f64) -> f64 error[BranchingError] can[Memory.Allocate, Abort.Panic]:
     caller: BranchObjects = try objects(asked)
     weighed: ReadBelief = try read(caller, belief)
-    can ShowingCaller with ShownPython(caller):
-        try BranchPlans::followed(weighed.places[:], weighed.weights[:], steps, discount)
+    can BranchingWorld with PythonMoves(caller):
+        can BranchingPolicy with PythonPolicy(caller):
+            return try BranchPlans::followed(weighed.places[:], weighed.weights[:], steps, discount)
 
-def outcomes(asked: py::Object, belief: py::Object, act: py::Object, into: py::Object) -> f64 error[ShowingError] can[Memory.Allocate, Abort.Panic]:
+def outcomes(asked: py::Object, belief: py::Object, act: py::Object, into: py::Object) -> f64 error[BranchingError] can[Memory.Allocate, Abort.Panic]:
     caller: BranchObjects = try objects(asked)
     weighed: ReadBelief = try read(caller, belief)
     number: i64 =
         catch BranchLabels::action_number(caller, act):
             found: found
-            error _: raise ShowingError.Stopped
-    can ShowingCaller with ShownPython(caller):
+            error _: raise BranchingError.Stopped
+    can BranchingWorld with PythonMoves(caller):
         try Foresight::outcomes(caller, &weighed, number, into)
 
 # Writes the belief once an action was taken and showed an outcome, nothing where it could not.
-def narrowed(asked: py::Object, belief: py::Object, act: py::Object, outcome: py::Object, into: py::Object) -> void error[ShowingError] can[Memory.Allocate, Abort.Panic]:
+def narrowed(asked: py::Object, belief: py::Object, act: py::Object, outcome: py::Object, into: py::Object) -> void error[BranchingError] can[Memory.Allocate, Abort.Panic]:
     caller: BranchObjects = try objects(asked)
     weighed: ReadBelief = try read(caller, belief)
     number, shown =
         catch numbers(caller, act, outcome):
             found: (found.act, found.outcome)
-            error _: raise ShowingError.Stopped
-    can ShowingCaller with ShownPython(caller):
+            error _: raise BranchingError.Stopped
+    can BranchingWorld with PythonMoves(caller):
         try Foresight::left(caller, &weighed, number, shown, into)
 
 export pymodule foresight:

@@ -16,14 +16,14 @@ error TreeError:
     Deep
 
 effect FeatureCaller:
-    # What a feature says of a case, a number from 0 below that of all cases, or less than 0 to stop.
-    def value(feature: i64, case: i64) -> i64
+    # What a feature says of a case, a number from 0 below that of all cases.
+    def value(feature: i64, case: i64) -> i64 error[TreeError]
 
-    # Proposes more features for these cases. How many there are now in all, or less than 0 to stop.
-    def propose(cases: view[i64]) -> i64
+    # Proposes more features for these cases. How many there are now in all.
+    def propose(cases: view[i64]) -> i64 error[TreeError]
 
     # What it costs to ask a feature once.
-    def cost(feature: i64) -> f64
+    def cost(feature: i64) -> f64 error[TreeError]
 
 struct FeatureColumns:
     # Column f begins at `starts[f]` and is of the cases of the node `nodes[f]`.
@@ -44,7 +44,7 @@ module Columns:
                     high <- middle
 
         def asked_cost(feature: i64) -> f64 error[TreeError] can[FeatureCaller]:
-            cost: f64 = FeatureCaller.cost(feature)
+            cost: f64 = try FeatureCaller.cost(feature)
             raise TreeError.Malformed if not (cost >= 0.0 and cost - cost == 0.0)
             cost
 
@@ -61,9 +61,8 @@ module Columns:
             columns.nodes.push(node)
             columns.starts.push(columns.cells.count.i64())
             for case in cases |columns|:
-                value: i64 = FeatureCaller.value(count(columns) - 1, case)
-                raise TreeError.Stopped if value < 0
-                raise TreeError.Malformed if value >= every
+                value: i64 = try FeatureCaller.value(count(columns) - 1, case)
+                raise TreeError.Malformed if value < 0 or value >= every
                 columns.cells.push(value)
 
         # Where in its column a feature says something of a case. `cases` are those of the feature's node.

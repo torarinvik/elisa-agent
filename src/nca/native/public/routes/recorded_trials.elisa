@@ -1,0 +1,64 @@
+"""
+Runs the plans of routes on cases that lie as records in a store (`memory/records.elisa`), for a table of routes (`plan_routes.elisa`)
+or any program that handles `RouteTrials`. A case goes by the reference of its record. The program says where in the record's bytes
+the values lie that a plan is given, and whether an answer is right.
+
+    can RouteRecords with Labelled(...):
+        can RouteTrials with TrialsOfRecords(&kernel, &records, Allowance{calls: 100}, granted):
+            change: RouteChange = try PlanRoutes::changed(...)
+
+The records are read some at a time, as many as the store's `room` holds, so that there may be more cases than memory. All plans are
+run on a case before the next one, each with the allowance to itself. What counts as wrong and what stops a change is as in
+`route_trials.elisa`. A case that the channel doesn't have is `Valueless`, and a store that can't be read is `Interrupted`.
+
+`RecordedTrials::right` does the same without a table; `PlanReplays::compared` holds what it finds for two plans against each other.
+"""
+include "./route_trials.elisa"
+include "../memory/records.elisa"
+
+effect RouteRecords:
+    # Where the values lie that the route takes, in their order, in the bytes of a record. Null where these are not a case of it.
+    def given(route: RouteNumber, record: view[u8]) -> darray[BytesPart]?
+    # Whether an answer is right in the case that the record holds.
+    def judged(route: RouteNumber, record: view[u8], answer: view[u8]) -> bool
+
+handler static TrialsOfRecords(kernel: Kernel&, records: RecordStore&, allowed: Allowance, granted: Kernels::Granted) for RouteTrials:
+    def right(route: RouteNumber, plans: view[Kernels::PlanNumber], types: view[sview], cases: view[sview], right: mutable view[bool]) -> void error[PlanRouteError] can[OwnExperts, RouteRecords, StoreAccess, Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast, Global{Read,Write}]:
+        try (RecordedTrials::right(kernel, records, route, plans, types, cases, allowed, granted, right) can Global{Read,Write})
+
+module RecordedTrials:
+    public:
+        # Whether plans are right in each of these cases, for plans that take values of these types: `right` has all cases for the first
+        # plan, then all for the next.
+        def right(kernel: Kernel&, records: RecordStore&, route: RouteNumber, plans: view[Kernels::PlanNumber], types: view[sview], cases: view[sview], allowed: Allowance, granted: Kernels::Granted, right: mutable view[bool]) -> void error[PlanRouteError] can[OwnExperts, RouteRecords, StoreAccess, Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast, Global{Read,Write}]:
+            requires right.len == plans.len * cases.len
+            window: mutable RecordWindow = RecordStores::first(cases.len)
+            while window.next < cases.len |window, right|:
+                page: RecordPage[darray[u8]] = try read(records, route, cases, window)
+                for place, record in page.values.enumerate() |right|:
+                    given: darray[Kernels::Value] = try values(route, types, record[:])
+                    for number, plan in plans.enumerate() |right|:
+                        right[number * cases.len + window.next + place] <- try (is_right(kernel, route, plan, given[:], record[:], allowed, granted) can Global{Read,Write})
+                window <- page.window
+
+    private:
+        # The next records, at least one.
+        def read(records: RecordStore&, route: RouteNumber, cases: view[sview], window: RecordWindow) -> RecordPage[darray[u8]] error[PlanRouteError] can[StoreAccess, Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            page: RecordPage[darray[u8]] =
+                catch RecordStores::bytes(records, cases, window):
+                    page: page
+                    error _: raise PlanRouteError.Interrupted(route.number)
+            raise PlanRouteError.Valueless(route.number) if page.missing
+            raise PlanRouteError.Interrupted(route.number) if page.values.count == 0
+            page
+
+        # The values that a record gives, one of each type.
+        def values(route: RouteNumber, types: view[sview], record: view[u8]) -> darray[Kernels::Value] error[PlanRouteError] can[RouteRecords, Memory.Allocate, Abort.Panic]:
+            parts: darray[BytesPart] = get RouteRecords.given(route, record) else raise PlanRouteError.Valueless(route.number)
+            raise PlanRouteError.Valueless(route.number) if parts.count != types.len or (any part in parts where part.first > min(part.stop, record.len))
+            [Kernels::Value{type_name: types[place], bytes: record[part.first:min(part.stop, record.len)]} for place, part in parts.enumerate()]
+
+        def is_right(kernel: Kernel&, route: RouteNumber, plan: Kernels::PlanNumber, given: view[Kernels::Value], record: view[u8], allowed: Allowance, granted: Kernels::Granted) -> bool error[PlanRouteError] can[OwnExperts, RouteRecords, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Global{Read,Write}]:
+            match (Kernels::attempt_with(kernel, plan, given, allowed, granted) can Global{Read,Write}):
+                Kernels::Attempt.Answered(answer): RouteRecords.judged(route, record, answer.bytes[:])
+                Kernels::Attempt.Stopped(reason, _, _): try RouteRuns::wrong(route, reason)

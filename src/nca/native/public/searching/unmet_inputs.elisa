@@ -1,0 +1,32 @@
+"""
+Which inputs to ask the world about: each time the one in which most is read that was never met (THEORY §82.6).
+
+Readings are numbered from 0 on. Where the program tells what each is a reading of, an input whose unmet readings are all of one thing
+is chosen before any other, so that what the answer changes can be laid to that thing.
+
+    chosen: darray[usize] = try UnmetInputs::chosen(inputs[:], things[:], met[:], 4)
+"""
+include "../internal/searching/unmet.elisa"
+
+error UnmetError:
+    # An input has a reading that there is not, or the things are not as many as the readings.
+    Shape
+
+# What is read in an input, each reading once.
+struct ReadInput:
+    readings: view[usize]
+
+module UnmetInputs:
+    public:
+        # Chooses up to `most` inputs, and notes their readings as met. `things` has a number for what each reading is of, or nothing.
+        def chosen(inputs: view[ReadInput], things: view[usize], met: mutable view[bool], most: usize) -> darray[usize] error[UnmetError] can[Memory.Allocate, Abort.Panic]:
+            raise UnmetError.Shape if (things.len != 0 and things.len != met.len) or any input in inputs where (any reading in input.readings where reading >= met.len)
+            readings: darray[i64] = [reading.i64() for input in inputs for reading in input.readings]
+            ends: darray[i64] =
+                for input in inputs |ends: darray[i64] = [], end: usize = 0| -> ends:
+                    end <- end + input.readings.len
+                    ends.push(end.i64())
+            numbers: darray[i64] = [thing.i64() for thing in things]
+            # No more are chosen than there are inputs.
+            turns: usize = most if most < inputs.len else inputs.len
+            [input.usize() for input in UnmetReadings::chosen(InputReadings{readings: readings[:], ends: ends[:], things: numbers[:]}, met, turns.i64())]

@@ -1,0 +1,105 @@
+"""
+Plans what to do before two doors of which one is open, without Python in the process. The exit code names the first thing that is
+not as it should be.
+"""
+include "acting/branching_plans.elisa"
+
+const Peek: usize = 0
+const Left: usize = 1
+const Right: usize = 2
+
+# Outcomes besides seeing which door is open, 0 or 1.
+const Open: usize = 2
+const Shut: usize = 3
+const Nothing: usize = 4
+
+# Place 0 is before the doors where the left one is open, place 1 the same with the right one, and 2 and 3 are behind the doors.
+handler static Doors(asked: mutable usize&) for BranchingWorld:
+    def moved(place: usize, action: usize) -> ShownMove error[BranchingError]:
+        asked <- asked + 1
+        return ShownMove{leads: place, outcome: Nothing, paid: 0.0} if place > 1
+        return ShownMove{leads: place, outcome: place, paid: -0.05} if action == Peek
+        return ShownMove{leads: place + 2, outcome: Open, paid: 1.0} if action == place + 1
+        ShownMove{leads: place, outcome: Shut, paid: -1.0}
+
+handler static Broken() for BranchingWorld:
+    def moved(place: usize, action: usize) -> ShownMove error[BranchingError]:
+        raise BranchingError.Stopped
+
+handler static WorthNothing() for BranchingHorizon:
+    def worth(places: view[usize], weights: view[f64]) -> f64 error[BranchingError]:
+        0.0
+
+# Walks to the likeliest door, to the left one in doubt.
+handler static Likeliest() for BranchingPolicy:
+    def action(places: view[usize], weights: view[f64]) -> usize error[BranchingError]:
+        left: f64 = (sum + weights[place] if number % 2 == 0 else sum for place, number in places.enumerate() with sum: f64 = 0.0)
+        Left if left >= 0.5 else Right
+
+module DoorPlans:
+    private:
+        def near(found: f64, wanted: f64) -> bool:
+            found - wanted < 1e-12 and wanted - found < 1e-12
+
+        def does(step: PlannedStep&, action: usize) -> bool:
+            found: usize = get step.action else return false
+            found == action
+
+        def planned(plans: mutable Branches&, places: view[usize], weights: view[f64], depth: usize, asked: mutable usize&) -> PlannedStep error[BranchingError] can[Memory.Allocate, Abort.Panic]:
+            can BranchingWorld with Doors(asked):
+                can BranchingHorizon with WorthNothing():
+                    plan: BranchNode = try BranchingPlans::planned(plans, places, weights, depth)
+                    return BranchingPlans::step(plans, plan)
+
+    public:
+        # Peeking comes first, then the door that was seen open. Planning again asks for nothing new.
+        def peeks(places: view[usize], weights: view[f64]) -> bool can[Memory.Allocate, Abort.Panic]:
+            plans: mutable Branches = get BranchingPlans::opened(3, 1000) else return false
+            asked: mutable usize = 0
+            first: PlannedStep = get planned(&plans, places, weights, 2, &asked) else return false
+            return false if not does(&first, Peek) or not near(first.worth, 0.95) or first.branches.count != 2
+            asked <- 0
+            return false if (get planned(&plans, places, weights, 2, &asked) else return false).worth != first.worth or asked != 0
+            for branch in first.branches |right: bool = true| -> right:
+                after: PlannedStep = BranchingPlans::step(&plans, branch.plan)
+                right <- right and does(&after, branch.outcome + 1) and branch.chance == 0.5 and near(after.worth, 1.0)
+
+        def keeps_to_its_budget(places: view[usize], weights: view[f64]) -> bool can[Memory.Allocate, Abort.Panic]:
+            plans: mutable Branches = get BranchingPlans::opened(3, 5) else return false
+            asked: mutable usize = 0
+            catch planned(&plans, places, weights, 3, &asked):
+                _: false
+                error reason: reason == BranchingError.Exhausted
+
+        def gives_up(places: view[usize], weights: view[f64]) -> bool can[Memory.Allocate, Abort.Panic]:
+            can BranchingWorld with Broken():
+                catch BranchingPlans::outcomes(places, weights, Peek):
+                    _: return false
+                    error reason: return reason == BranchingError.Stopped
+
+        # Going left from one half each pays nothing on average, and the shut door says which world it is.
+        def sees(places: view[usize], weights: view[f64]) -> bool can[Memory.Allocate, Abort.Panic]:
+            asked: mutable usize = 0
+            can BranchingWorld with Doors(&asked):
+                seen: SeenBeliefs = get BranchingPlans::outcomes(places, weights, Left) else return false
+                return seen.reward == 0.0 and seen.after.count == 2 and seen.after[0].outcome == Open and seen.after[1].outcome == Shut and seen.after[1].places.count == 1 and seen.after[1].places[0] == 1 and seen.after[1].weights[0] == 1.0
+
+        # The first door is right in half of the worlds, and in the other half the second is taken next.
+        def follows(places: view[usize], weights: view[f64]) -> bool can[Memory.Allocate, Abort.Panic]:
+            asked: mutable usize = 0
+            can BranchingWorld with Doors(&asked):
+                can BranchingPolicy with Likeliest():
+                    worth: f64 = get BranchingPlans::followed(places, weights, 3) else return false
+                    return near(worth, 0.5)
+
+def checked(places: view[usize], weights: view[f64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+    checks: bool[5] = [
+        DoorPlans::peeks(places, weights), DoorPlans::keeps_to_its_budget(places, weights), DoorPlans::gives_up(places, weights),
+        DoorPlans::sees(places, weights), DoorPlans::follows(places, weights)]
+    (place.i32() + 1 if found == 0 and not right else found for place, right in checks.enumerate() with found: i32 = 0)
+
+# Either door may be the open one.
+def main() -> i32:
+    places: usize[2] = [0, 1]
+    weights: f64[2] = [0.5, 0.5]
+    checked(places[:], weights[:])

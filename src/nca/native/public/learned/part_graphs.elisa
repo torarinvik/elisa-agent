@@ -1,0 +1,35 @@
+"""
+Graphs of learned parts: the order in which they are kept, and trees as tables (THEORY §36.11, §36.34, §36.55).
+
+The program says what a node is made of in a handler for `GraphLinks`, and keeps the nodes in one for `GraphKeeper` (`graph_types.elisa`).
+A node that several others are made of is kept once, and after all that it is made of itself.
+
+    can GraphLinks with Library(&parts):
+        can GraphKeeper with Shelf(&kept):
+            try PartGraphs::keep(roots[:])
+"""
+include "./graph_types.elisa"
+include "../internal/learned/graphs.elisa"
+
+module PartGraphs:
+    public:
+        # Has every node kept that the roots are made of, and they themselves, each after its parts and these in their order.
+        def keep(roots: view[i64]) -> void error[GraphError] can[GraphLinks, GraphKeeper, Memory.Allocate, Abort.Panic]:
+            try GraphWalks::keep(roots)
+
+        # The table of a tree, its root first and its nodes by their depth.
+        def tree(root: i64) -> TreeTable error[GraphError] can[GraphLinks, Memory.Allocate, Abort.Panic]:
+            try TreeTables::of(root)
+
+        # Refuses a table that was kept unless it has nodes, asks only features below `known`, and leads only forward.
+        def check(nodes: view[TableNode], known: usize) -> void error[GraphError] can[Memory.Allocate, Abort.Panic]:
+            raise GraphError.Malformed if any node in nodes where (get node.feature else 0) > 9223372036854775807
+            features: darray[i64] = [asked(node.feature) for node in nodes]
+            children: NumberRows =
+                for node in nodes |rows: NumberRows = Rows::empty()| -> rows:
+                    Rows::add(&rows, node.children)
+            try TreeTables::check(features[:], known.i64(), &children)
+
+    private:
+        def asked(feature: usize?) -> i64:
+            (get feature else return -1).i64()

@@ -1,0 +1,71 @@
+"""
+Searching for a route by the suggestions of witnesses (THEORY §20.22): a composition of a program's experts that answers all
+examples of a goal. The program runs the routes, asks the witnesses and keeps the examples, which `RouteProposer` asks of it, and
+the search decides what is tried in which order, what is not tried twice and when to stop.
+
+    library: ProposalLibrary = try RouteProposals::library(experts[:], types[:])
+    can RouteProposer with MyExperts(&workshop):
+        route: darray[i64] = get (try RouteProposals::proposed(&library, goal, ProposalLimits{fuel: 3})) else return
+
+An expert without a witness is applied to inputs of the goal. A witness suggests, for an expert and the goal's output, goals for
+the inputs of this expert that would do, and each of them is searched for in turn with one less fuel.
+
+A program that has its experts in libraries needs none of this: `learned/programs.elisa` searches over them.
+"""
+include "./proposing_types.elisa"
+include "../internal/searching/proposing.elisa"
+
+# A part of a route, which stands before the parts that it takes its inputs from: those for its inputs, then those for its slots.
+enum RouteStep:
+    Input(place: usize)
+    # An expert at a type for each variable of its contract, in the order of their names.
+    Expert(expert: usize, types: darray[i64])
+    # A route of the program's own, by the order in which they were found.
+    Own(number: usize)
+
+module RouteProposals:
+    public:
+        # Experts read once for many searches. `types` are those that a variable of a contract may stand for where nothing else says
+        # what it is.
+        def library(experts: view[ProposalExpert], types: view[sview]) -> ProposalLibrary error[ProposalError] can[Memory.Allocate, Abort.Panic]:
+            contracts: darray[u8] = lined([expert.contract for expert in experts][:])
+            universe: darray[u8] = lined(types)
+            witnesses: darray[u8] = [expert.witness.u8() for expert in experts]
+            try ProposalGoals::library(contracts[:], witnesses[:], universe[:])
+
+        # A route for a goal, or null where the search ends without one. `steps` takes it apart.
+        def proposed(library: ProposalLibrary&, goal: RouteGoal, limits: ProposalLimits) -> darray[i64]? error[ProposalError] can[RouteProposer, Memory.Allocate, Abort.Panic]:
+            route: darray[i64] = try ProposalSearch::proposed(&library.experts, &library.tables, goal, limits)
+            return null if route.count == 0
+            route
+
+        # The parts of a route in their order.
+        def steps(library: ProposalLibrary&, route: view[i64]) -> darray[RouteStep] can[Memory.Allocate, Abort.Panic]:
+            while at < route.len |steps: darray[RouteStep] = [], at: usize = 0| -> steps:
+                next: usize = at + 1 + variables(library, route[at])
+                steps.push(step_of(library, route[at:next]))
+                at <- next
+
+        # How many inputs and slots an expert has, so many parts of a route follow it.
+        def width(library: ProposalLibrary&, expert: usize) -> usize can[Abort.Panic]:
+            library.experts.contracts[expert].inputs.count + library.experts.contracts[expert].slots.targets.count
+
+    private:
+        def variables(library: ProposalLibrary&, word: i64) -> usize can[Abort.Panic]:
+            return 0 if word < 0 or word.usize() >= library.experts.contracts.count
+            library.experts.contracts[word].names.count
+
+        def step_of(library: ProposalLibrary&, words: view[i64]) -> RouteStep can[Memory.Allocate, Abort.Panic]:
+            if words[0] < 0:
+                RouteStep.Input((-1 - words[0]).usize())
+            elif words[0].usize() >= library.experts.contracts.count:
+                RouteStep.Own(words[0].usize() - library.experts.contracts.count)
+            else:
+                types: darray[i64] = words[1:].clone()
+                RouteStep.Expert(words[0].usize(), types)
+
+        # Texts, a line each.
+        def lined(texts: view[sview]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            for place, text in texts.enumerate() |lines: darray[u8] = []| -> lines:
+                lines.extend("\n"[:]) if place > 0
+                lines.extend(text[:])

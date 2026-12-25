@@ -1,5 +1,5 @@
 """
-What learning a machine asks of a Python caller (`MachineQuestion`), and the machine learned as Python holds it.
+What learning a machine asks of a Python caller, and the machine learned as Python holds it.
 """
 include "./python_machines.elisa.inc"
 
@@ -73,12 +73,8 @@ module PythonQuestions:
             return 0 if Py_IsNone(given) != 0
             try PythonValues::whole(given)
 
-        # The number of a sum, or 0 where there is none.
-        def sum(caller: py::Object, total: i64, change: i64) -> i64 error[NumberingError]:
-            0 if total == 0 else try combined(caller, QuestionsHeld.Add, QuestionsHeld.Refusal, total, change, 0)
-
-        # The number of what a function makes of two answers, or `none` where it raises an error of this kind.
-        def combined(caller: py::Object, function: QuestionsHeld, kind: QuestionsHeld, one: i64, other: i64, none: i64) -> i64 error[NumberingError]:
+        # The number of what a function makes of two answers, or null where it raises an error of this kind.
+        def combined(caller: py::Object, function: QuestionsHeld, kind: QuestionsHeld, one: i64, other: i64) -> i64? error[NumberingError]:
             answers: py::Object = try held(caller, QuestionsHeld.Answers)
             first: py::Object = try PythonCalls::listed(answers, one)
             second: py::Object = try PythonCalls::listed(answers, other)
@@ -90,20 +86,29 @@ module PythonQuestions:
                 error reason:
                     raise reason if PyErr_ExceptionMatches(try held(caller, kind)) == 0
                     PyErr_Clear()
-                    none
+                    null
+
+        # An answer, where one number stands for none.
+        def known(answer: i64, unknown: i64) -> i64?:
+            return null if answer == unknown
+            answer
 
     public:
-        def difference(caller: py::Object, answers: view[i64], unknown: i64) -> i64 error[NumberingError] can[Abort.Panic]:
-            raise NumberingError.Malformed if answers.len != 2
-            try combined(caller, QuestionsHeld.Subtract, QuestionsHeld.Unlike, answers[0], answers[1], unknown)
+        # What a sequence is told, where one number stands for none.
+        def told(caller: py::Object, sequence: view[i64], unknown: i64) -> i64? error[NumberingError] can[Abort.Panic]:
+            known(try answer(caller, sequence), unknown)
 
-        def told(caller: py::Object, question: i64, sequence: view[i64]) -> i64 error[NumberingError] can[Abort.Panic]:
-            return try answer(caller, sequence) if question == MachineQuestion.Answer.i64()
-            return try drawn(caller, QuestionsHeld.Length, QuestionsHeld.Lengths) if question == MachineQuestion.Length.i64()
-            return try drawn(caller, QuestionsHeld.Choice, QuestionsHeld.Places) if question == MachineQuestion.Symbol.i64()
-            return try drawn(caller, QuestionsHeld.Seed, QuestionsHeld.Seeds) if question == MachineQuestion.Begin.i64()
-            raise NumberingError.Malformed if sequence.len != 2
-            try sum(caller, sequence[0], sequence[1])
+        def sum(caller: py::Object, total: i64, change: i64) -> i64? error[NumberingError]:
+            try combined(caller, QuestionsHeld.Add, QuestionsHeld.Refusal, total, change)
+
+        def difference(caller: py::Object, later: i64, earlier: i64, unknown: i64) -> i64? error[NumberingError]:
+            change: i64 = get (try combined(caller, QuestionsHeld.Subtract, QuestionsHeld.Unlike, later, earlier)) else return null
+            known(change, unknown)
+
+        def random(caller: py::Object, function: QuestionsHeld, arguments: QuestionsHeld) -> usize error[NumberingError]:
+            number: i64 = try drawn(caller, function, arguments)
+            raise NumberingError.Malformed if number < 0
+            number.usize()
 
         # Puts a machine's moves into a dictionary, from a state and a symbol to the state after it, and the answers of its
         # states into a list.
@@ -170,19 +175,39 @@ module PythonQuestions:
                 error _: raise NumberingError.Malformed
 
 # What a function raises ends the learning.
-handler static AskedMachines(caller: py::Object) for MachineCaller:
-    def ask(question: i64, sequence: view[i64]) -> i64:
-        catch PythonQuestions::told(caller, question, sequence):
+handler static AskedAnswers(caller: py::Object, unknown: i64) for SequenceAnswers:
+    def answer(sequence: view[i64]) -> i64? error[MachineError]:
+        catch PythonQuestions::told(caller, sequence, unknown):
             answer: answer
-            error _: -1
+            error _: raise MachineError.Stopped
 
-handler static SubtractedMachines(caller: py::Object, unknown: i64) for MachineCaller:
-    def ask(question: i64, sequence: view[i64]) -> i64:
-        if question == MachineQuestion.Difference.i64():
-            catch PythonQuestions::difference(caller, sequence, unknown):
-                change: change
-                error _: -1
-        else:
-            catch PythonQuestions::told(caller, question, sequence):
-                answer: answer
-                error _: -1
+# The answers that changes are made of. Only the first may be none: of others it is for the caller to say what changed.
+handler static AskedTotals(caller: py::Object, unknown: i64) for SequenceAnswers:
+    def answer(sequence: view[i64]) -> i64? error[MachineError]:
+        catch PythonQuestions::told(caller, sequence, unknown if sequence.len == 0 else -1):
+            answer: answer
+            error _: raise MachineError.Stopped
+
+handler static AskedSums(caller: py::Object, unknown: i64) for AnswerSums:
+    def changed(answer: i64, change: i64) -> i64? error[MachineError]:
+        catch PythonQuestions::sum(caller, answer, change):
+            sum: sum
+            error _: raise MachineError.Stopped
+    def change(later: i64, earlier: i64) -> i64? error[MachineError]:
+        catch PythonQuestions::difference(caller, later, earlier, unknown):
+            change: change
+            error _: raise MachineError.Stopped
+
+handler static AskedDraws(caller: py::Object) for SequenceDraws:
+    def begin() -> void error[MachineError]:
+        catch PythonQuestions::random(caller, QuestionsHeld.Seed, QuestionsHeld.Seeds):
+            _: return
+            error _: raise MachineError.Stopped
+    def length() -> usize error[MachineError]:
+        catch PythonQuestions::random(caller, QuestionsHeld.Length, QuestionsHeld.Lengths):
+            length: length
+            error _: raise MachineError.Stopped
+    def place(places: usize) -> usize error[MachineError]:
+        catch PythonQuestions::random(caller, QuestionsHeld.Choice, QuestionsHeld.Places):
+            place: place
+            error _: raise MachineError.Stopped

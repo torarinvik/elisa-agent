@@ -1,0 +1,56 @@
+"""
+What regulates how ready keys are to change (`key_regulation.elisa`): its settings, and what it says of a key.
+"""
+
+error RegulationError:
+    # A share is outside 0 to 1, levels are out of order, or a number that must be positive is not.
+    Setting
+
+# A key opens at one level and closes at a lower one, so that it cannot flip to and fro. All are shares.
+struct PlasticityTerms:
+    open_at: f64
+    close_at: f64
+    # Where a key begins, no higher than `close_at`.
+    initial: f64
+    # How much of the way to surprise x (1 - stability) an observation goes.
+    rate: f64
+
+struct KeyPlasticity:
+    plasticity: f64
+    # The same with the stability left out.
+    need: f64
+    open: bool
+    needed: bool
+
+# What a key calls for.
+const enum KeyCall of u8:
+    Nothing = 0
+    # What answers for the key may change.
+    Change = 1
+    # What answers for it is too stable to change, and something new is needed beside it.
+    Beside = 2
+
+# Failures up to `low` are few and from `nearly` on nearly all, `half` divides familiar from unfamiliar, and `delta` bounds the
+# chance of a false alarm of one comparison.
+struct ReasonLevels:
+    low: f64
+    nearly: f64
+    half: f64
+    delta: f64
+
+# Why a key surprises.
+const enum SurpriseReason of u8:
+    # It does not.
+    Nothing = 0
+    # Chance: it failed as seldom before.
+    Noise = 1
+    # What answers for it has always been wrong.
+    Wrong = 2
+    # Another expert knows the context.
+    KnownContext = 3
+    # The failures are in unfamiliar situations.
+    Unfamiliar = 4
+    # A context that no expert knows.
+    UnknownContext = 5
+    # It fails nearly always where it did not before.
+    LastingChange = 6

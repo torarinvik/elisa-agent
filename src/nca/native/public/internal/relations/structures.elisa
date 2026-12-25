@@ -1,0 +1,6 @@
+"""
+Not an interface: programs neither include this file nor name anything it brings, which changes without notice.
+
+Structures that are the same under a renaming of their parts.
+"""
+include "../../../learning/correspondence.elisa.inc"

@@ -11,10 +11,7 @@ each way its joins; two structures may be the same when some reading of each is 
 """
 include "std:collections.elisa"
 include "../planning_parts/word_table.elisa.inc"
-
-error StructureError:
-    # A join is not between two different parts, or the parts, ways or doubts are not laid out as said.
-    Shape
+include "../public/relations/structure_types.elisa"
 
 # What a structure was given as: its marks and its joins.
 struct GivenStructure:

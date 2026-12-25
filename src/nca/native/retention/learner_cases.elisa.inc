@@ -2,12 +2,6 @@
 include "./learner.elisa.inc"
 include "../evidence/contradictions.elisa.inc"
 
-# How a case comes: with no known outcome, or with a trusted earlier version's.
-const enum CaseStanding of i32:
-    Experience = -1
-    Failed = 0
-    Passed = 1
-
 # What a screening found: how many pairs of its cases no single rule can both answer, and the
 # least number that refutes every rule, or -1 where these many cases can refute none.
 struct Screened:

@@ -1,6 +1,6 @@
 """
 The C interface of one budget shared among attempts that can each go on where they stopped (THEORY §49.2–49.3,
-`searches/attempts.elisa.inc`), of tables of behaviours (`searches/subjects.elisa.inc`) and of the ranking
+`public/searching/attempt_budgets.elisa`), of tables of behaviours (`public/searching/narrowing.elisa`) and of the ranking
 of learners (`public/learned/portfolio.elisa`).
 
 `attempts_open` shares `budget` among attempts, numbered from 0. With `doubling`, rounds double what each may have spent
@@ -21,8 +21,8 @@ with a number of what the hypothesis gives on case `item`, and subject -1 asks f
 answers whether the learner is right on case `item`, and item -1 asks whether it learned anything. An answer below 0
 stops the call, which then answers 202.
 """
-include "../../searches/attempts.elisa.inc"
-include "../../searches/subjects.elisa.inc"
+include "../../public/searching/attempt_budgets.elisa"
+include "../../public/searching/narrowing.elisa"
 include "../../public/learned/portfolio.elisa"
 
 module AttemptInterface:
@@ -33,9 +33,17 @@ module AttemptInterface:
         const Stopped: i32 = 202
         const Unlikely: i32 = 207
 
-        handler static CalledSubjects(entry: void&, context: uintptr) for SubjectCaller:
-            def ask(subject: i64, case: i64) -> i64:
-                entry.call_as[fn(uintptr, i64, i64) -> i64](context, subject, case) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+        # An answer below nought stops the call.
+        def key_of(answer: i64) -> ValueKey error[NarrowingError]:
+            raise NarrowingError.Stopped if answer < 0
+            ValueKey{number: answer.usize()}
+
+        handler static CalledSubjects(entry: void&, context: uintptr) for NarrowingHost:
+            def label(case: usize) -> ValueKey error[NarrowingError]:
+                try key_of(entry.call_as[fn(uintptr, i64, i64) -> i64](context, -1, case.i64()) can[Unsafe.PointerCast, Unsafe.PointerArithmetic])
+
+            def answer(hypothesis: usize, case: usize) -> ValueKey error[NarrowingError]:
+                try key_of(entry.call_as[fn(uintptr, i64, i64) -> i64](context, hypothesis.i64(), case.i64()) can[Unsafe.PointerCast, Unsafe.PointerArithmetic])
 
         # Whether a caller says yes. An answer below nought stops the call.
         def affirmed(answer: i64) -> bool error[PortfolioError]:
@@ -86,14 +94,14 @@ module AttemptInterface:
                 AttemptError.Malformed: Malformed
                 AttemptError.Unlikely: Unlikely
 
-        def refusal(reason: SubjectError) -> i32:
+        def refusal(reason: NarrowingError) -> i32:
             match reason:
-                SubjectError.Malformed: Malformed
-                SubjectError.Stopped: Stopped
+                NarrowingError.Malformed: Malformed
+                NarrowingError.Stopped: Stopped
 
-        def narrowed(hypotheses: i64, cases: i64, ask: void&, context: uintptr) -> Narrowed error[SubjectError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            can SubjectCaller with CalledSubjects(ask, context):
-                return try Subjects::narrowed(hypotheses, cases)
+        def narrowed(hypotheses: usize, cases: usize, ask: void&, context: uintptr) -> Narrowed error[NarrowingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            can NarrowingHost with CalledSubjects(ask, context):
+                return try Narrowings::narrowed(hypotheses, cases)
 
         def ranked(standings: mutable LearnerStandings&, offer: LearnerOffer, ask: void&, context: uintptr) -> void error[PortfolioError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             can OfferedLearners with CalledLearners(ask, context):
@@ -106,7 +114,8 @@ module AttemptInterface:
     public:
         def open(attempts: i64, budget: i64, doubling: u32, handle: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if handle.len != 1
-            catch SharedBudgets::opened(attempts, budget, doubling != 0):
+            return Malformed if attempts < 0 or budget < 0
+            catch SharedBudgets::opened(attempts.usize(), budget.usize(), doubling != 0):
                 shared: keep_shared(move shared, handle)
                 error reason: status(reason)
 
@@ -119,29 +128,36 @@ module AttemptInterface:
 
         def allow(handle: uintptr, budget: i64) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if handle == 0 or shared_at(handle).doubling
-            catch SharedBudgets::allow(shared_at(handle), budget):
+            catch SharedBudgets::allow(shared_at(handle), max(budget, 0).usize()):
                 _: Success
                 error reason: status(reason)
 
         def next(handle: uintptr, attempt: mutable view[i64], limit: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if handle == 0 or attempt.len != 1 or limit.len != 1
-            attempt[0] <- SharedBudgets::next(shared_at(handle))
-            limit[0] <- shared_at(handle).limit if attempt[0] >= 0 else 0
+            if SharedBudgets::next(shared_at(handle)) is turn:
+                attempt[0] <- turn.attempt.i64()
+                limit[0] <- turn.limit.i64()
+            else:
+                attempt[0] <- -1
+                limit[0] <- 0
             Success
 
         def report(handle: uintptr, used: i64, finished: u32) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if handle == 0
-            catch SharedBudgets::report(shared_at(handle), used, finished != 0):
+            return Unlikely if used < 0
+            catch SharedBudgets::report(shared_at(handle), used.usize(), finished != 0):
                 _: Success
                 error reason: status(reason)
 
         def spent(handle: uintptr, spent: mutable view[i64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
             return Shape if handle == 0 or spent.len != shared_at(handle).spent.count
-            copied(shared_at(handle).spent[:], spent)
+            spent[:] <- [used.i64() for used in shared_at(handle).spent]
+            Success
 
         def open_classes(width: i64, handle: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if handle.len != 1
-            catch Subjects::classes(width):
+            return Malformed if width < 1
+            catch Narrowings::classes(width.usize()):
                 classes: keep_classes(move classes, handle)
                 error reason: refusal(reason)
 
@@ -154,7 +170,9 @@ module AttemptInterface:
 
         def add(handle: uintptr, behaviour: view[i64], first: mutable view[u32]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if handle == 0 or first.len != 1
-            catch Subjects::add(classes_at(handle), behaviour):
+            return Malformed if any number in behaviour where number < 0
+            keys: darray[ValueKey] = [ValueKey{number: number.usize()} for number in behaviour]
+            catch Narrowings::add(classes_at(handle), keys[:]):
                 fresh:
                     first[0] <- 1 if fresh else 0
                     Success
@@ -162,9 +180,10 @@ module AttemptInterface:
 
         def narrow(hypotheses: i64, cases: i64, ask: uintptr, context: uintptr, found: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             return Shape if ask == 0 or found.len != 3
-            catch narrowed(hypotheses, cases, (ask.cast[void&] can Unsafe.PointerCast), context):
+            return Malformed if hypotheses < 0 or cases < 0
+            catch narrowed(hypotheses.usize(), cases.usize(), (ask.cast[void&] can Unsafe.PointerCast), context):
                 left:
-                    row: i64[3] = [left.hypothesis, left.labels, left.evaluations]
+                    row: i64[3] = [left.hypothesis.i64() if left.hypothesis is not null else -1, left.labels.i64(), left.evaluations.i64()]
                     copied(row[:], found)
                 error reason: refusal(reason)
 
@@ -185,9 +204,13 @@ module AttemptInterface:
 
         def shares(goals: view[i64], budget: i64, shares: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
             return Shape if shares.len != goals.len
-            catch Subjects::budget_shares(goals, budget):
-                divided: copied(divided[:], shares)
-                error reason: refusal(reason)
+            return Malformed if budget < 1 or any count in goals where count < 1
+            counts: darray[usize] = [count.usize() for count in goals]
+            catch SharedBudgets::by_roots(counts[:], budget.usize()):
+                divided:
+                    shares[:] <- [share.i64() for share in divided]
+                    Success
+                error reason: status(reason)
 
 export fn elisa_agent_attempts_open(count: i64, budget: i64, doubling: u32, attempts: mutable view[uintptr]) -> i32 = AttemptInterface::open
 export fn elisa_agent_attempts_close(attempts: uintptr) -> void = AttemptInterface::close

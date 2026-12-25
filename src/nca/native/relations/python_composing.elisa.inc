@@ -1,6 +1,6 @@
 """Composing, moving, finding and reading probes for a Python caller. What is composed is a tuple of probes in the caller's list."""
 include "./python_readings.elisa.inc"
-include "./finding.elisa.inc"
+include "../public/relations/relation_finding.elisa"
 
 extern PyFloat_AsDouble(value: py::Object) -> f64
 extern PyObject_IsInstance(value: py::Object, kinds: py::Object) -> i32
@@ -65,11 +65,11 @@ module PythonComposing:
 
         # What a caller has of an observation, for whose slots `names` is the list.
         def read_from(book: ProbeBook&, probes: view[i64], caller: py::Object) -> darray[i64] error[ProbeError] can[Memory.Allocate, Abort.Panic]:
-            can ReadingCaller with AskedReadings(caller):
+            can SlotReadings with AskedReadings(caller):
                 return try Reading::of(book, probes)
 
         def kept_from(book: ProbeBook&, lines: ReadLines&, caller: py::Object) -> KeptReadings error[ProbeError] can[Memory.Allocate, Abort.Panic]:
-            can ReadingCaller with AskedReadings(caller):
+            can SlotReadings with AskedReadings(caller):
                 return try Reading::kept(book, lines)
 
         # What an observation reads, as a tuple in the list of answers.
@@ -160,7 +160,7 @@ module PythonComposing:
             _ = |book|
                 rows: NumberRows = try kind_rows(kinds, caller)
                 flags: darray[bool] = try ordered_flags(kinds, ordered)
-                catch ProbeComposing::pool(&book, &rows, flags[:]):
+                catch ProbeComposing::pool(&book, NumberGroups{numbers: rows.values[:], ends: rows.ends[:]}, flags[:]):
                     probes: try PythonProbes::answer(caller, &book, probes[:], nothing)
                     error reason: try PythonProbes::refuse(caller, reason)
 
@@ -192,7 +192,7 @@ module PythonComposing:
             book: mutable ProbeBook = Probes::empty()
             _ = |book|
                 rows: NumberRows = try probe_rows(caller, &book, groups)
-                catch ProbeComposing::agreeing(&book, &rows):
+                catch ProbeComposing::agreeing(&book, NumberGroups{numbers: rows.values[:], ends: rows.ends[:]}):
                     probes: try PythonProbes::answer(caller, &book, probes[:], nothing)
                     error reason: try PythonProbes::refuse(caller, reason)
 

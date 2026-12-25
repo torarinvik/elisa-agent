@@ -44,9 +44,9 @@ answers what a probe of this kind with this number reads of those readings: the 
 sameness and a share it is 1 or 0, for an order 1 where the second is the greater, 0, or -1. An answer below -1, or below 0 for a sameness or a share, ends the call with status 202.
 """
 include "../handles.elisa.inc"
-include "../../relations/moving.elisa.inc"
-include "../../relations/finding.elisa.inc"
-include "../../relations/values.elisa.inc"
+include "../../public/relations/probe_moving.elisa"
+include "../../public/relations/relation_finding.elisa"
+include "../../public/relations/probe_values.elisa"
 
 # The values that a host's observations have. It is passed whole, so that what its table grows by is its own.
 struct KeptValues:
@@ -80,43 +80,60 @@ module ProbeInterface:
         const Unlike: i32 = 221
         const TooLarge: i32 = 222
 
-        handler static CalledReadings(entry: void&, context: uintptr) for ReadingCaller:
-            def value(slot: i64) -> i64:
-                nothing: i64 = 0
-                entry.call_as[fn(uintptr, i64, i64, i64&, usize) -> i64](context, 0, slot, &nothing, 0) can[Unsafe.PointerCast]
+        # What the caller's function says of some readings, or of a slot.
+        def asked(entry: void&, context: uintptr, what: i64, detail: i64, readings: view[i64]) -> i64 can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            nothing: i64 = 0
+            first: i64& = &readings[0] if readings.len > 0 else &nothing
+            entry.call_as[fn(uintptr, i64, i64, i64&, usize) -> i64](context, what, detail, first, readings.len)
 
-            def same(first: i64, second: i64) -> i64:
+        # -1 is nothing, and less ends the reading.
+        def reading_of(answer: i64) -> i64? error[ProbeError]:
+            raise ProbeError.Stopped if answer < Reading::Nothing
+            return null if answer == Reading::Nothing
+            answer
+
+        def truth_of(answer: i64) -> bool error[ProbeError]:
+            raise ProbeError.Stopped if answer < 0
+            answer != 0
+
+        handler static CalledReadings(entry: void&, context: uintptr) for SlotReadings:
+            def value(slot: i64) -> i64? error[ProbeError]:
+                nothing: i64[1] = [0]
+                try reading_of(asked(entry, context, 0, slot, nothing[:0]) can[Unsafe.PointerCast, Unsafe.PointerArithmetic])
+
+            def same(first: i64, second: i64) -> bool error[ProbeError]:
                 readings: i64[2] = [first, second]
-                entry.call_as[fn(uintptr, i64, i64, i64&, usize) -> i64](context, 1, 0, &readings[0], 2) can[Unsafe.PointerCast]
+                try truth_of(asked(entry, context, 1, 0, readings[:]) can[Unsafe.PointerCast, Unsafe.PointerArithmetic])
 
-            def order(first: i64, second: i64) -> i64:
+            def order(first: i64, second: i64) -> i64 error[ProbeError]:
+                sign: i64 =
+                    readings: i64[2] = [first, second]
+                    asked(entry, context, 2, 0, readings[:]) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+                raise ProbeError.Stopped if sign < -1
+                sign
+
+            def step(first: i64, second: i64) -> i64? error[ProbeError]:
                 readings: i64[2] = [first, second]
-                entry.call_as[fn(uintptr, i64, i64, i64&, usize) -> i64](context, 2, 0, &readings[0], 2) can[Unsafe.PointerCast]
+                try reading_of(asked(entry, context, 3, 0, readings[:]) can[Unsafe.PointerCast, Unsafe.PointerArithmetic])
 
-            def step(first: i64, second: i64) -> i64:
+            def meld(how: Melding, first: i64, second: i64) -> i64? error[ProbeError]:
                 readings: i64[2] = [first, second]
-                entry.call_as[fn(uintptr, i64, i64, i64&, usize) -> i64](context, 3, 0, &readings[0], 2) can[Unsafe.PointerCast]
+                try reading_of(asked(entry, context, 4, Probes::taking(how), readings[:]) can[Unsafe.PointerCast, Unsafe.PointerArithmetic])
 
-            def meld(how: Melding, first: i64, second: i64) -> i64:
+            def turn(ring: i64, first: i64, second: i64) -> i64? error[ProbeError]:
                 readings: i64[2] = [first, second]
-                entry.call_as[fn(uintptr, i64, i64, i64&, usize) -> i64](context, 4, Probes::taking(how), &readings[0], 2) can[Unsafe.PointerCast]
+                try reading_of(asked(entry, context, 5, ring, readings[:]) can[Unsafe.PointerCast, Unsafe.PointerArithmetic])
 
-            def turn(ring: i64, first: i64, second: i64) -> i64:
+            def share(first: i64, second: i64) -> bool error[ProbeError]:
                 readings: i64[2] = [first, second]
-                entry.call_as[fn(uintptr, i64, i64, i64&, usize) -> i64](context, 5, ring, &readings[0], 2) can[Unsafe.PointerCast]
+                try truth_of(asked(entry, context, 6, 0, readings[:]) can[Unsafe.PointerCast, Unsafe.PointerArithmetic])
 
-            def share(first: i64, second: i64) -> i64:
-                readings: i64[2] = [first, second]
-                entry.call_as[fn(uintptr, i64, i64, i64&, usize) -> i64](context, 6, 0, &readings[0], 2) can[Unsafe.PointerCast]
+            def count(held: i64) -> i64? error[ProbeError]:
+                readings: i64[1] = [held]
+                try reading_of(asked(entry, context, 7, 0, readings[:]) can[Unsafe.PointerCast, Unsafe.PointerArithmetic])
 
-            def count(held: i64) -> i64:
-                reading: i64 = held
-                entry.call_as[fn(uintptr, i64, i64, i64&, usize) -> i64](context, 7, 0, &reading, 1) can[Unsafe.PointerCast]
-
-            def bag(held: view[i64]) -> i64:
-                nothing: i64 = 0
-                readings: i64& = &held[0] if held.len > 0 else &nothing
-                entry.call_as[fn(uintptr, i64, i64, i64&, usize) -> i64](context, 8, 0, readings, held.len) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+            def bag(held: view[i64]) -> i64? error[ProbeError]:
+                try reading_of(asked(entry, context, 8, 0, held) can[Unsafe.PointerCast, Unsafe.PointerArithmetic])
 
         def status(reason: ProbeError) -> i32:
             match reason:
@@ -167,18 +184,10 @@ module ProbeInterface:
         def negative(numbers: view[i64]) -> bool:
             any number in numbers where number < 0
 
-        # Rows that end at `ends`, where these go up to the last of the numbers.
-        def rows_of(numbers: view[i64], ends: view[i64]) -> NumberRows error[ProbeError] can[Memory.Allocate, Abort.Panic]:
-            for end in ends |rows: NumberRows = Rows::empty(), start: i64 = 0| -> rows:
-                raise ProbeError.Malformed if end < start or end > numbers.len.i64()
-                Rows::add(&rows, numbers[start:end])
-                start <- end
-
         def pooled(book: uintptr, slots: view[i64], ends: view[i64], ordered: view[u8]) -> darray[i64] error[ProbeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             raise ProbeError.Malformed if negative(slots)
-            kinds: NumberRows = try rows_of(slots, ends)
             flags: darray[bool] = [flag != 0 for flag in ordered]
-            try ProbeComposing::pool(book_at(book), &kinds, flags[:])
+            try ProbeComposing::pool(book_at(book), NumberGroups{numbers: slots, ends: ends}, flags[:])
 
         def analogous(book: uintptr, places: SlotPlaces, readings: view[i64], ring: i64) -> darray[i64] error[ProbeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             raise ProbeError.Malformed if places.width == 0
@@ -192,8 +201,7 @@ module ProbeInterface:
             try ProbeComposing::lines(book_at(book), slots, (get LineReading.from_value(reading) else raise ProbeError.Malformed))
 
         def agreed(book: uintptr, probes: view[i64], ends: view[i64]) -> darray[i64] error[ProbeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            groups: NumberRows = try rows_of(probes, ends)
-            try ProbeComposing::agreeing(book_at(book), &groups)
+            try ProbeComposing::agreeing(book_at(book), NumberGroups{numbers: probes, ends: ends})
 
         # The probes of the three groups one after another, and how many each has.
         def write_groups(read: LineReadings&, found: mutable view[i64], count: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
@@ -210,11 +218,11 @@ module ProbeInterface:
             HeldLines{memory: move memory, read: ReadLines{probes: read.probes.clone(), lines: read.lines, size: read.size, fixing: read.fixing, counting: read.counting}}
 
         def asked_probes(book: uintptr, probes: view[i64], ask: void&, context: uintptr) -> darray[i64] error[ProbeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            can ReadingCaller with CalledReadings(ask, context):
+            can SlotReadings with CalledReadings(ask, context):
                 return try Reading::of(book_at(book), probes)
 
         def asked_lines(book: uintptr, lines: uintptr, ask: void&, context: uintptr) -> KeptReadings error[ProbeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            can ReadingCaller with CalledReadings(ask, context):
+            can SlotReadings with CalledReadings(ask, context):
                 return try Reading::kept(book_at(book), &Handles::at[HeldLines](lines).read)
 
         def write_kept(kept: KeptReadings, counts: mutable view[i64]) -> i32 can[Abort.Panic]:

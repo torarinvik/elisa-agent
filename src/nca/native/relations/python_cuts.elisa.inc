@@ -1,5 +1,5 @@
 """Cuts of slots as tuples of a Python caller's."""
-include "./cutting.elisa.inc"
+include "../public/relations/slot_cuts.elisa"
 include "../credit/calls.elisa.inc"
 
 extern PyList_AsTuple(value: py::Object) -> py::Object?

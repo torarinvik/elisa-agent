@@ -1,0 +1,87 @@
+"""
+What a learner that keeps what it was shown (`kept_learner.elisa`) is given and says. Routes, versions and cases are numbers that it
+gives, from 0 on.
+"""
+
+error LearnerError:
+    # The arguments do not belong together.
+    Shape
+    # A chance, a limit or a level is out of range.
+    Setting
+    # No version, route or case has this number.
+    Unknown
+    # The cases' bytes would pass what the learner may keep.
+    Full
+    # A route that would change has no evidence, or lost some to a forced eviction.
+    Evidence
+    # Too few cases for what was asked.
+    Few
+    # A library could not be opened, or lacks a function it needs.
+    Unavailable
+    # A library broke its contract.
+    Response
+    # The saved learner is not whole.
+    Damaged
+
+struct LearnerSettings:
+    # The most bytes of one answer, and of all cases' inputs and labels.
+    answer_bytes: i64
+    case_bytes: i64
+    # The least chance an answer needs to stand.
+    confidence: f64 = 0.0
+    # The chance that any screening ever wrongly finds that no rule can answer a route.
+    screening: f64 = 0.05
+
+# How a case comes: with no known outcome, or with a trusted earlier version's.
+const enum CaseStanding of i32:
+    Experience = -1
+    Failed = 0
+    Passed = 1
+
+# A version that a route may take.
+struct VersionChange:
+    route: usize
+    version: usize
+
+# What a gate found, and the cases that it replayed and the calls of libraries that this took.
+struct GateVerdict:
+    accepted: bool
+    cases: usize
+    calls: usize
+
+# What a fitting library made of a route's own answers.
+enum RouteConsolidation:
+    # It could not learn them.
+    Declined
+    # The gate refused what it learned.
+    Refused(verdict: GateVerdict)
+    # The route is served by this version from now on.
+    Installed(version: usize, verdict: GateVerdict)
+
+struct RouteScreening:
+    # Whether the cases refute every fixed rule.
+    refuted: bool
+    # How many pairs of the cases no single rule can both answer, and how many of these refute, or null where so few cases can't.
+    pairs: usize
+    needed: usize?
+
+# How often a version did worse and better than another.
+struct Tally:
+    losses: usize
+    wins: usize
+
+struct LearnerRoute:
+    version: usize
+    evidence: usize
+    experience: usize
+    # How the version did in the last gate that changed the route, against the trusted one and the one that served before.
+    trusted: Tally
+    current: Tally
+
+struct EvictedCases:
+    removed: usize
+    freed_bytes: usize
+    # Cases that were named and stay, being evidence.
+    kept: usize
+    # How much evidence each route lost. It must have as much anew before it may change.
+    lost: darray[usize]

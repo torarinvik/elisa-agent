@@ -1,0 +1,7 @@
+"""
+Not an interface: programs neither include this file nor name anything it brings, which changes without notice.
+
+Words with numbers, rows of numbers laid end to end, and maps between numbers.
+"""
+include "../../../planning_parts/word_table.elisa.inc"
+include "../../../planner/rows.elisa.inc"

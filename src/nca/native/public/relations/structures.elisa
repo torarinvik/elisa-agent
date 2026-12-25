@@ -1,0 +1,79 @@
+"""
+Whether two structures of parts are the same but for the names of their parts, and which part stands for which (THEORY §58).
+
+A structure is parts, each with a mark, and joins between two of them. Where it was read with doubts, each doubt has several ways, and
+two structures may be alike when some reading of the one is the same as some reading of the other.
+
+    partners: darray[usize]? = try Structures::renaming(&first, &second)
+"""
+include "./structure_types.elisa"
+include "../internal/relations/structures.elisa"
+
+module Structures:
+    private:
+        # A structure as lists of numbers: joins as two parts each, and where the ways end among the doubted joins and the doubts among
+        # the ways.
+        struct ListedStructure:
+            joins: mutable darray[i64]
+            doubted: mutable darray[i64]
+            ways: mutable darray[i64]
+            doubts: mutable darray[i64]
+
+        def numbers(joins: view[PartJoin]) -> darray[i64] can[Memory.Allocate]:
+            [part.i64() for join in joins for part in [join.one, join.other]]
+
+        def listed(structure: PartStructure&) -> ListedStructure can[Memory.Allocate, Abort.Panic]:
+            for doubt in structure.doubts |listed: ListedStructure = ListedStructure{joins: numbers(structure.joins), doubted: [], ways: [], doubts: []}| -> listed:
+                for way in doubt.ways |listed|:
+                    listed.doubted.extend(numbers(way.joins)[:])
+                    listed.ways.push((listed.doubted.count / 2).i64())
+                listed.doubts.push(listed.ways.count.i64())
+
+        def given(structure: PartStructure&, listed: ListedStructure&) -> GivenStructure:
+            GivenStructure{marks: structure.marks, joins: listed.joins[:]}
+
+        def doubts(listed: ListedStructure&) -> StructureDoubts:
+            StructureDoubts{joins: listed.doubted[:], ways: listed.ways[:], doubts: listed.doubts[:]}
+
+    public:
+        # A number for each part of all the structures, one after another: the same for two parts exactly when their marks and all that
+        # they are joined to are alike. Structures whose numbers differ are not the same. Doubts are not looked at.
+        def described(structures: view[PartStructure]) -> darray[usize] error[StructureError] can[Memory.Allocate, Abort.Panic, Unsafe.UncheckedIndex]:
+            joins: darray[i64] = [part for structure in structures for part in numbers(structure.joins)]
+            ends, join_ends =
+                for structure in structures |ends: darray[i64] = [], join_ends: darray[i64] = [], parts: usize = 0, joined: usize = 0| -> (ends, join_ends):
+                    parts <- parts + structure.marks.len
+                    joined <- joined + structure.joins.len
+                    ends.push(parts.i64())
+                    join_ends.push(joined.i64())
+            marks: darray[i64] = [mark for structure in structures for mark in structure.marks]
+            [number.usize() for number in try Correspondence::described(marks[:], ends[:], joins[:], join_ends[:])]
+
+        # The part of the second structure that each part of the first stands for, or null where no pairing keeps marks and joins. Doubts
+        # are not looked at.
+        def renaming(first: PartStructure&, second: PartStructure&) -> darray[usize]? error[StructureError] can[Memory.Allocate, Abort.Panic, Unsafe.UncheckedIndex]:
+            partners: darray[i64] =
+                mine: ListedStructure = listed(first)
+                theirs: ListedStructure = listed(second)
+                get (try Correspondence::renaming(&(given(first, &mine)), &(given(second, &theirs)))) else return null
+            [partner.usize() for partner in partners]
+
+        # How many readings a structure has, which are 2^63 - 1 where they are more.
+        def readings(structure: PartStructure&) -> u64 error[StructureError] can[Memory.Allocate, Abort.Panic]:
+            lists: ListedStructure = listed(structure)
+            (try Correspondence::readings(&(given(structure, &lists)), &(doubts(&lists)))).u64()
+
+        # The joins of a reading, each once and with the lower part first, in order.
+        def reading(structure: PartStructure&, number: u64) -> darray[PartJoin] error[StructureError] can[Memory.Allocate, Abort.Panic, Unsafe.UncheckedIndex]:
+            raise StructureError.Shape if number >= try readings(structure)
+            read: darray[i64] =
+                lists: ListedStructure = listed(structure)
+                try Correspondence::reading(&(given(structure, &lists)), &(doubts(&lists)), number.i64())
+            [PartJoin{one: read[2 * join].usize(), other: read[2 * join + 1].usize()} for join in 0..<read.count / 2]
+
+        # Whether some reading of the first structure is the same as some reading of the second. One with more than `most` readings is
+        # taken as its joins alone say.
+        def may_be_alike(first: PartStructure&, second: PartStructure&, most: u32) -> bool error[StructureError] can[Memory.Allocate, Abort.Panic, Unsafe.UncheckedIndex]:
+            mine: ListedStructure = listed(first)
+            theirs: ListedStructure = listed(second)
+            try Correspondence::may_be_alike(&(given(first, &mine)), &(given(second, &theirs)), &(doubts(&mine)), &(doubts(&theirs)), most.i64())

@@ -1,0 +1,123 @@
+"""
+Relations between the values of a program's own observations, with no Python in the process (THEORY §55, §59, §60, §62). It exits with
+the number of the first check that fails.
+"""
+include "relations/probe_values.elisa"
+include "relations/relation_finding.elisa"
+include "relations/line_continuing.elisa"
+include "relations/slot_cuts.elisa"
+include "relations/name_joining.elisa"
+
+# Whether slots 0 and 1 hold the same, which of 2 and 3 is the greater, and whether the step from 2 to 3 is what slot 4 holds.
+def three_probes(book: mutable ProbeBook&) -> darray[i64] error[ProbeError] can[Memory.Allocate, Abort.Panic]:
+    slots: darray[i64] = ProbeComposing::slot_values(book, 5)
+    step: i64 = Probes::step(book, slots[2], slots[3])
+    [Probes::same(book, slots[0], slots[1]), Probes::order(book, slots[2], slots[3]), Probes::same(book, step, slots[4])]
+
+def read_numbers(book: ProbeBook&, probes: view[i64], numbers: view[i64]) -> darray[i64] error[ProbeError] can[Memory.Allocate, Abort.Panic]:
+    table: mutable ValueTable = SlotValues::empty()
+    seen: darray[i64] = |table|
+        for number in numbers |table, seen: darray[i64] = []| -> seen:
+            seen.push(SlotValues::whole(&table, number))
+    try ReadingValues::of(book, probes, &table, seen[:])
+
+def readings() -> i32 error[ProbeError] can[Memory.Allocate, Abort.Panic]:
+    cases: i64[5][3] = [[7, 7, 3, 8, 5], [7, 6, 8, 3, 5], [1, 1, 4, 4, 0]]
+    expected: i64[3][3] = [[1, Reading::Zero + 1, 1], [0, Reading::Zero - 1, 0], [1, Reading::Zero, 1]]
+    book: mutable ProbeBook = Probes::empty()
+    probes: darray[i64] = |book|
+        try three_probes(&book)
+    for place, numbers in cases.enumerate() |failed: i32 = 0| -> failed:
+        found: darray[i64] = try read_numbers(&book, probes[:], numbers[:])
+        return 1 + place.i32() if any part in 0..<3 where found[part] != expected[place][part]
+
+# What the step between the slots of two values is read as: a whole number and a value of some kind.
+def step_read(table: mutable ValueTable&, seen: view[i64]) -> i64 error[ProbeError] can[Memory.Allocate, Abort.Panic]:
+    found: darray[i64] = |table|
+        book: mutable ProbeBook = Probes::empty()
+        step: i64[1] = |book|
+            slots: darray[i64] = ProbeComposing::slot_values(&book, 2)
+            [Probes::step(&book, slots[0], slots[1])]
+        try ReadingValues::of(&book, step[:], table, seen)
+    found[0]
+
+# A step to a truth value is refused, and one to a slot that shows nothing is read as nothing.
+def nothing() -> i32 error[ProbeError] can[Memory.Allocate, Abort.Panic]:
+    table: mutable ValueTable = SlotValues::empty()
+    seen: i64[3] = |table|
+        [-1, SlotValues::whole(&table, 1), SlotValues::truth(&table, true)]
+    return 11 if (try step_read(&table, seen[0:2])) != Reading::Nothing
+    catch step_read(&table, seen[1:3]):
+        _: 12
+        error reason: 0 if reason == ProbeError.Unlike else 13
+
+# A situation of three numbers is good where the step from the first to the second is the third.
+def finding() -> i32 error[ProbeError] can[Memory.Allocate, Abort.Panic]:
+    book: mutable ProbeBook = Probes::empty()
+    found: darray[i64] = |book|
+        numbers: darray[f64] = [number for first in 0..<8 for second in 0..<8 for third in 0..<4 for number in [first.f64(), second.f64(), third.f64()]]
+        good: darray[u8] = [1.u8() if second - first == third else 0.u8() for first in 0..<8 for second in 0..<8 for third in 0..<4]
+        slots: i64[3] = [0, 1, 2]
+        try Finding::relations(&book, JudgedSituations{slots: slots[:], numbers: numbers[:], good: good[:]}, FindingRule{margin: 1.0, most: 1, deep: false})
+    return 21 if found.count != 1 or not (Probes::kind(&book, found[0]) is ProbeKind.Same)
+    0 if Probes::slots(&book, found[0]).count == 3 else 22
+
+# Whole numbers, stepped by their difference (way 0) or by their quotient where it is whole (way 1).
+handler static WholeSteps(values: mutable darray[i64]&) for LineSteps:
+    def step(way: i64, first: i64, second: i64, place: i64) -> i64? error[RelationError]:
+        return null if way == 1 and (values[first] == 0 or values[second] % values[first] != 0)
+        values.push(values[second] - values[first] if way == 0 else values[second] / values[first])
+        values.count.i64() - 1
+
+    def lead(way: i64, last: i64, by: i64, place: i64) -> i64 error[RelationError]:
+        values.push(values[last] + values[by] if way == 0 else values[last] * values[by])
+        values.count.i64() - 1
+
+    def alike(first: i64, second: i64) -> bool error[RelationError]:
+        values[first] == values[second]
+
+# Whether a line goes on with a number, or with none where that is null.
+def follows(line: view[i64], expected: i64?) -> bool error[RelationError] can[Memory.Allocate, Abort.Panic]:
+    values: mutable darray[i64] = line.clone()
+    can LineSteps with WholeSteps(&values):
+        next: i64 = get (try Continuing::continued(line.len.i64(), 2, 2)) else return expected is null
+        number: i64 = get expected else return false
+        return values[next] == number
+
+# Squares, whose steps grow by two; powers of two; two ways by turns; and a line of nothing.
+def lines() -> i32 error[RelationError] can[Memory.Allocate, Abort.Panic]:
+    numbers: i64[16] = [1, 4, 9, 16, 25, 3, 6, 12, 24, 48, 1, 3, 4, 6, 7, 9]
+    return 31 if not (try follows(numbers[0:5], 36))
+    return 32 if not (try follows(numbers[5:10], 96))
+    return 33 if not (try follows(numbers[10:16], 10))
+    0 if (try follows(numbers[0:0], null)) else 34
+
+# Five slots and a last one cut into two lines of three: ten pairs that stand before the last, and six orders of the other line.
+def cuts() -> i32 error[RelationError] can[Memory.Allocate, Abort.Panic]:
+    cutting: mutable Cutting = try Cuts::opened(5, 3)
+    while Cuts::next(&cutting) |cutting, count: i64 = 0| -> (0 if count == 60 else 41):
+        count <- count + 1
+
+# Two ways lead from 0 to 3: by 1, or straight back along the last statement.
+def joins() -> i32 error[RelationError] can[Memory.Allocate, Abort.Panic]:
+    words: darray[darray[i64]] =
+        firsts: i64[4] = [0, 1, 2, 3]
+        seconds: i64[4] = [1, 3, 1, 0]
+        try Joining::words(firsts[:], seconds[:], 0, 3, 8, 100)
+    return 51 if words.count != 2 or words[0].count != 1 or words[1].count != 2
+    0 if words[0][0] == 7 and words[1][0] == 0 and words[1][1] == 2 else 52
+
+def of_probes(status: i32, check: fn() -> i32 error[ProbeError] can[Memory.Allocate, Abort.Panic]) -> i32 can[Memory.Allocate, Abort.Panic]:
+    return status if status != 0
+    catch check():
+        found: found
+        error _: 61
+
+def of_relations(status: i32, check: fn() -> i32 error[RelationError] can[Memory.Allocate, Abort.Panic]) -> i32 can[Memory.Allocate, Abort.Panic]:
+    return status if status != 0
+    catch check():
+        found: found
+        error _: 62
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    0.i32().of_probes(readings).of_probes(nothing).of_probes(finding).of_relations(lines).of_relations(cuts).of_relations(joins)

@@ -87,14 +87,6 @@ module PythonProposing:
             PyErr_Clear()
             true
 
-        # Whether one more unit may be spent. An error of the caller's account refuses an evaluation and ends an expansion.
-        def charged(search: PythonSearch&, evaluation: bool) -> i64 error[NumberingError]:
-            catch spent(search):
-                told: 1 if told else 0
-                error reason:
-                    raise reason if not evaluation or not try failed(search)
-                    0
-
         def spent(search: PythonSearch&) -> bool error[NumberingError]:
             told: py::Object = get PyObject_CallNoArgs(try callback(search, ProposingHeld.Charge)) else raise NumberingError.Raised
             defer block:
@@ -172,43 +164,19 @@ module PythonProposing:
                 Py_DecRef(told)
             try PythonCalls::truth(told)
 
-        def evaluated(search: PythonSearch&, words: view[i64]) -> i64 error[NumberingError] can[Abort.Panic]:
-            if words[1] == 0:
-                try prepare(search, words[0], words[2:])
-            catch answers(search, words[0], words[1]):
-                told: 1 if told else 0
-                error reason:
-                    raise reason if not try failed(search)
-                    0
-
-        # Has the caller begin its hints for an expert at some types. It is asked for the first when this is wanted.
-        def begin_hints(search: PythonSearch&, words: view[i64]) -> void error[NumberingError] can[Abort.Panic]:
-            contract: py::Object = try PythonPlans::instance(&search.routes, words[2:])
-            defer block:
-                Py_DecRef(contract)
-            arguments: py::Object[3] = [(try PythonValues::item(search.routes.experts, words[2].isize())), contract, (try PythonCalls::listed(search.held.goals, words[0]))]
-            hints: py::Object = try PythonCalls::applied((try callback(search, ProposingHeld.Hints)), arguments[:])
-            defer block:
-                Py_DecRef(hints)
-            try place_at(search.held.hints, words[1], hints)
-            try place_at(search.held.hint, words[1], (try means(search, ProposingMeans.Nothing)))
-
-        # Takes the next hint of a level, or tells that there is none.
-        def hinted(search: PythonSearch&, level: i64) -> i64 error[NumberingError]:
-            raise NumberingError.Raised if PyList_SetItem(search.held.hints, level.isize(), (get PyObject_GetIter(try PythonCalls::listed(search.held.hints, level)) else raise NumberingError.Raised)) != 0
-            _ =
-                hint: py::Object? = PyIter_Next(try PythonCalls::listed(search.held.hints, level))
-                raise NumberingError.Raised if hint == null and PyErr_Occurred() != null
-                raise NumberingError.Raised if PyList_SetItem(search.held.hint, level.isize(), (get hint else return 0)) != 0
-            1
+        # The contract of an expert at chosen types, which is the caller's to let go.
+        def contract_of(search: PythonSearch&, chosen: ChosenExpert) -> py::Object error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+            words: mutable darray[i64] = [chosen.expert.i64()]
+            words <- words.extend(chosen.types)
+            try PythonPlans::instance(&search.routes, words[:])
 
         # A request for a goal to an expert at some types, which is the caller's to let go.
-        def requested(search: PythonSearch&, words: view[i64]) -> py::Object error[NumberingError] can[Abort.Panic]:
-            contract: py::Object = try PythonPlans::instance(&search.routes, words[4:])
+        def requested(search: PythonSearch&, level: i64, goal: i64, chosen: ChosenExpert, hinted: bool) -> py::Object error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+            contract: py::Object = try contract_of(search, chosen)
             defer block:
                 Py_DecRef(contract)
-            hint: py::Object = (try PythonCalls::listed(search.held.hint, words[0])) if words[3] != 0 else (try means(search, ProposingMeans.Nothing))
-            arguments: py::Object[4] = [(try PythonCalls::listed(search.held.goals, words[2])), contract, hint, (try callback(search, ProposingHeld.Agree))]
+            hint: py::Object = (try PythonCalls::listed(search.held.hint, level)) if hinted else (try means(search, ProposingMeans.Nothing))
+            arguments: py::Object[4] = [(try PythonCalls::listed(search.held.goals, goal)), contract, hint, (try callback(search, ProposingHeld.Agree))]
             try PythonCalls::applied((try means(search, ProposingMeans.Request)), arguments[:])
 
         # The steps of the witness of an expert for a request, which are the caller's to let go.
@@ -221,108 +189,46 @@ module PythonProposing:
                 Py_DecRef(name)
             try PythonSuggestions::begun((try means(search, ProposingMeans.Resolve)), name, request)
 
-        # Begins the witness of an expert for a goal, and takes a step.
-        def begin_witness(search: PythonSearch&, words: view[i64], values: mutable ValueTable&, kinds: view[py::Object], reply: mutable view[i64]) -> i64 error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            level: i64 = words[0]
-            _ =
-                request: py::Object = try requested(search, words)
-                defer block:
-                    Py_DecRef(request)
-                try leave(search, level)
-                steps: py::Object = try witness_for(search, (try PythonValues::item(search.routes.experts, words[4].isize())), request)
-                defer block:
-                    Py_DecRef(steps)
-                try add(search.held.witnesses, steps)
-                try add(search.held.requests, request)
-                try add(search.held.questions, (try means(search, ProposingMeans.Nothing)))
-            try stepped(search, level, words[1], null, values, kinds, reply)
-
-        # Takes the witness of a level a step further. With `answered` it is sent what answers its question: the answers, or None
-        # where this was refused.
-        def go_on(search: PythonSearch&, words: view[i64], values: mutable ValueTable&, kinds: view[py::Object], reply: mutable view[i64]) -> i64 error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            return try stepped(search, words[0], words[1], null, values, kinds, reply) if words[2] == 0
-            sent: py::Object = (try PythonCalls::listed(search.held.questions, words[0])) if words[2] == 1 else (try means(search, ProposingMeans.Nothing))
-            try stepped(search, words[0], words[1], sent, values, kinds, reply)
-
-        # A step of the witness of a level. The goals that it suggests are numbered from `first` on.
-        def stepped(search: PythonSearch&, level: i64, first: i64, sent: py::Object?, values: mutable ValueTable&, kinds: view[py::Object], reply: mutable view[i64]) -> i64 error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            try PythonCalls::shorten(search.held.goals, first)
-            try PythonCalls::shorten(search.held.messages, first)
-            step: py::Object = get (try PythonSuggestions::advanced(search.kinds, (try PythonCalls::listed(search.held.witnesses, level)), sent)) else return WitnessStep.Ended.i64()
+        # A step of the witness of a level. The goals that it suggests are numbered from the place's on.
+        def stepped(search: PythonSearch&, place: WitnessPlace, sent: py::Object?, values: mutable ValueTable&, kinds: view[py::Object], goals: mutable darray[SuggestedGoal]&) -> WitnessStep error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            try PythonCalls::shorten(search.held.goals, place.first_goal.i64())
+            try PythonCalls::shorten(search.held.messages, place.first_goal.i64())
+            step: py::Object = get (try PythonSuggestions::advanced(search.kinds, (try PythonCalls::listed(search.held.witnesses, place.level.i64())), sent)) else return WitnessStep.Ended
             defer block:
                 Py_DecRef(step)
-            kind: WitnessStep = try PythonSuggestions::kind_of(search.kinds, step, (try PythonCalls::listed(search.held.requests, level)))
+            kind: WitnessStep = try PythonSuggestions::kind_of(search.kinds, step, (try PythonCalls::listed(search.held.requests, place.level.i64())))
             if kind == WitnessStep.Asked:
                 Py_IncRef(step)
-                raise NumberingError.Raised if PyList_SetItem(search.held.questions, level.isize(), step) != 0
+                raise NumberingError.Raised if PyList_SetItem(search.held.questions, place.level.isize(), step) != 0
             elif kind == WitnessStep.Suggested:
-                try suggested(search, step, values, kinds, reply)
-            kind.i64()
+                try take_up(search, step, "inputs", values, kinds, goals)
+                try take_up(search, step, "slots", values, kinds, goals)
+            kind
 
-        # Takes up the goals of a suggestion, for the inputs and then for the slots, and describes them in the reply.
-        def suggested(search: PythonSearch&, suggestion: py::Object, values: mutable ValueTable&, kinds: view[py::Object], reply: mutable view[i64]) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            after: usize = |values, reply|
-                inputs: py::Object = try PythonSuggestions::goals_for(suggestion, "inputs")
-                defer block:
-                    Py_DecRef(inputs)
-                try take_up(search, inputs, values, kinds, reply, 0)
-            slots: py::Object = try PythonSuggestions::goals_for(suggestion, "slots")
+        # Takes up the goals of a suggestion for the inputs or the slots, and describes them.
+        def take_up(search: PythonSearch&, suggestion: py::Object, name: cstr, values: mutable ValueTable&, kinds: view[py::Object], goals: mutable darray[SuggestedGoal]&) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            suggested: py::Object = try PythonSuggestions::goals_for(suggestion, name)
             defer block:
-                Py_DecRef(slots)
-            _ = try take_up(search, slots, values, kinds, reply, after)
-
-        # Takes up some goals, describes them in the reply from `start` on, and says where the next begins.
-        def take_up(search: PythonSearch&, goals: py::Object, values: mutable ValueTable&, kinds: view[py::Object], reply: mutable view[i64], start: usize) -> usize error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            for at in 0..<PyTuple_Size(goals) |values, reply, next: usize = start| -> next:
-                goal: py::Object = try PythonValues::item(goals, at)
+                Py_DecRef(suggested)
+            for at in 0..<PyTuple_Size(suggested) |values, goals|:
+                goal: py::Object = try PythonValues::item(suggested, at)
                 try add(search.held.goals, goal)
                 try add(search.held.messages, (try means(search, ProposingMeans.Nothing)))
-                next <- try described(goal, values, kinds, reply, next)
-
-        # Writes how many examples a goal has, its key, and how many inputs it requires and which, and where the next begins.
-        def described(goal: py::Object, values: mutable ValueTable&, kinds: view[py::Object], reply: mutable view[i64], at: usize) -> usize error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            examples: py::Object = try PythonCalls::part(goal, "examples")
-            defer block:
-                Py_DecRef(examples)
-            try write(reply, at, PyTuple_Size(examples).i64())
-            try write(reply, at + 1, (try key_of(examples, values, kinds)))
-            required: darray[i64] =
-                held: py::Object = try PythonCalls::part(goal, "required")
-                defer block:
-                    Py_DecRef(held)
-                try sorted_places(held)
-            try write_places(reply, at + 2, required[:])
-
-        def write(reply: mutable view[i64], at: usize, number: i64) -> void error[NumberingError] can[Abort.Panic]:
-            raise NumberingError.Malformed if at >= reply.len
-            reply[at] <- number
-
-        # Writes how many places there are and which, and says what comes after.
-        def write_places(reply: mutable view[i64], at: usize, places: view[i64]) -> usize error[NumberingError] can[Abort.Panic]:
-            try write(reply, at, places.len.i64())
-            for index, place in places.enumerate() |reply| -> at + 1 + places.len:
-                try write(reply, at + 1 + index, place)
+                goals.push(try described(goal, values, kinds))
 
         # The numbers of a set in ascending order.
-        def sorted_places(places: py::Object) -> darray[i64] error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+        def sorted_places(places: py::Object) -> darray[usize] error[NumberingError] can[Memory.Allocate, Abort.Panic]:
             listed: py::Object = get PySequence_List(places) else raise NumberingError.Raised
             defer block:
                 Py_DecRef(listed)
             raise NumberingError.Raised if PyList_Sort(listed) != 0
-            [try PythonValues::whole(try PythonCalls::listed(listed, at)) for at in 0..<PyList_Size(listed).i64()]
+            [try place_in(listed, at) for at in 0..<PyList_Size(listed).i64()]
 
-        # Answers what the witness of a level asked, and tells whether it did.
-        def answered(search: PythonSearch&, level: i64, number: i64) -> i64 error[NumberingError]:
-            _ =
-                answers: py::Object = try PythonCalls::called((try callback(search, ProposingHeld.Answer)), (try PythonCalls::listed(search.held.questions, level)), (try PythonCalls::listed(search.held.goals, number)))
-                raise NumberingError.Raised if PyList_SetItem(search.held.questions, level.isize(), answers) != 0
-            0 if Py_IsNone(try PythonCalls::listed(search.held.questions, level)) != 0 else 1
-
-        # Lets the witnesses from a level on go.
-        def leave(search: PythonSearch&, level: i64) -> void error[NumberingError]:
-            try PythonCalls::shorten(search.held.witnesses, level)
-            try PythonCalls::shorten(search.held.requests, level)
-            try PythonCalls::shorten(search.held.questions, level)
+        # The place of an input that a list has. No input stands below 0.
+        def place_in(listed: py::Object, at: i64) -> usize error[NumberingError]:
+            place: i64 = try PythonValues::whole(try PythonCalls::listed(listed, at))
+            raise NumberingError.Malformed if place < 0
+            place.usize()
 
         # Whether a plan of the caller's gives what a goal wants from its inputs.
         def fits(search: PythonSearch&, plan: py::Object, inputs: py::Object, goal: py::Object) -> bool error[NumberingError] can[Abort.Panic]:
@@ -335,14 +241,88 @@ module PythonProposing:
                 Py_DecRef(contract)
             try PythonSuggestions::equals(contract, "output", given)
 
-        def places_used(search: PythonSearch&, plan: py::Object, inputs: py::Object) -> darray[i64] error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+        def places_used(search: PythonSearch&, plan: py::Object, inputs: py::Object) -> darray[usize] error[NumberingError] can[Memory.Allocate, Abort.Panic]:
             used: py::Object = try PythonCalls::called((try means(search, ProposingMeans.Uses)), plan, inputs)
             defer block:
                 Py_DecRef(used)
             try sorted_places(used)
 
-        # Asks for a plan of the caller's own, and replies whether it has the goal's type and what inputs it uses.
-        def fallen_back(search: PythonSearch&, number: i64, fuel: i64, reply: mutable view[i64]) -> i64 error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+    public:
+        # Whether one more unit may be spent. An error of the caller's account refuses an evaluation and ends an expansion.
+        def charged(search: PythonSearch&, evaluation: bool) -> bool error[NumberingError]:
+            catch spent(search):
+                told: told
+                error reason:
+                    raise reason if not evaluation or not try failed(search)
+                    false
+
+        def evaluated(search: PythonSearch&, goal: i64, example: i64, route: view[i64]) -> bool error[NumberingError] can[Abort.Panic]:
+            if example == 0:
+                try prepare(search, goal, route)
+            catch answers(search, goal, example):
+                told: told
+                error reason:
+                    raise reason if not try failed(search)
+                    false
+
+        # Has the caller begin its hints for an expert at some types. It is asked for the first when this is wanted.
+        def begin_hints(search: PythonSearch&, goal: i64, level: i64, chosen: ChosenExpert) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+            contract: py::Object = try contract_of(search, chosen)
+            defer block:
+                Py_DecRef(contract)
+            arguments: py::Object[3] = [(try PythonValues::item(search.routes.experts, chosen.expert.isize())), contract, (try PythonCalls::listed(search.held.goals, goal))]
+            hints: py::Object = try PythonCalls::applied((try callback(search, ProposingHeld.Hints)), arguments[:])
+            defer block:
+                Py_DecRef(hints)
+            try place_at(search.held.hints, level, hints)
+            try place_at(search.held.hint, level, (try means(search, ProposingMeans.Nothing)))
+
+        # Takes the next hint of a level, or tells that there is none.
+        def hinted(search: PythonSearch&, level: i64) -> bool error[NumberingError]:
+            raise NumberingError.Raised if PyList_SetItem(search.held.hints, level.isize(), (get PyObject_GetIter(try PythonCalls::listed(search.held.hints, level)) else raise NumberingError.Raised)) != 0
+            _ =
+                hint: py::Object? = PyIter_Next(try PythonCalls::listed(search.held.hints, level))
+                raise NumberingError.Raised if hint == null and PyErr_Occurred() != null
+                raise NumberingError.Raised if PyList_SetItem(search.held.hint, level.isize(), (get hint else return false)) != 0
+            true
+
+        # Begins the witness of an expert for a goal, and takes a step.
+        def begin_witness(search: PythonSearch&, place: WitnessPlace, goal: i64, chosen: ChosenExpert, hinted: bool, values: mutable ValueTable&, kinds: view[py::Object], goals: mutable darray[SuggestedGoal]&) -> WitnessStep error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            _ =
+                request: py::Object = try requested(search, place.level.i64(), goal, chosen, hinted)
+                defer block:
+                    Py_DecRef(request)
+                try leave(search, place.level.i64())
+                steps: py::Object = try witness_for(search, (try PythonValues::item(search.routes.experts, chosen.expert.isize())), request)
+                defer block:
+                    Py_DecRef(steps)
+                try add(search.held.witnesses, steps)
+                try add(search.held.requests, request)
+                try add(search.held.questions, (try means(search, ProposingMeans.Nothing)))
+            try stepped(search, place, null, values, kinds, goals)
+
+        # Takes the witness of a level a step further. It is sent what answers its question: the answers, or None where this was
+        # refused.
+        def go_on(search: PythonSearch&, place: WitnessPlace, reply: WitnessReply, values: mutable ValueTable&, kinds: view[py::Object], goals: mutable darray[SuggestedGoal]&) -> WitnessStep error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return try stepped(search, place, null, values, kinds, goals) if reply == WitnessReply.Unasked
+            sent: py::Object = (try PythonCalls::listed(search.held.questions, place.level.i64())) if reply == WitnessReply.Answered else (try means(search, ProposingMeans.Nothing))
+            try stepped(search, place, sent, values, kinds, goals)
+
+        # Answers what the witness of a level asked, and tells whether it did.
+        def answered(search: PythonSearch&, level: i64, number: i64) -> bool error[NumberingError]:
+            _ =
+                answers: py::Object = try PythonCalls::called((try callback(search, ProposingHeld.Answer)), (try PythonCalls::listed(search.held.questions, level)), (try PythonCalls::listed(search.held.goals, number)))
+                raise NumberingError.Raised if PyList_SetItem(search.held.questions, level.isize(), answers) != 0
+            Py_IsNone(try PythonCalls::listed(search.held.questions, level)) == 0
+
+        # Lets the witnesses from a level on go.
+        def leave(search: PythonSearch&, level: i64) -> void error[NumberingError]:
+            try PythonCalls::shorten(search.held.witnesses, level)
+            try PythonCalls::shorten(search.held.requests, level)
+            try PythonCalls::shorten(search.held.questions, level)
+
+        # Asks for a plan of the caller's own, and says whether it has the goal's type and what inputs it uses.
+        def fallen_back(search: PythonSearch&, number: i64, fuel: i64) -> OwnRoute? error[NumberingError] can[Memory.Allocate, Abort.Panic]:
             goal: py::Object = try PythonCalls::listed(search.held.goals, number)
             plan: py::Object =
                 left: py::Object = try PythonCalls::integer(fuel)
@@ -351,22 +331,17 @@ module PythonProposing:
                 try PythonCalls::called((try callback(search, ProposingHeld.Fallback)), goal, left)
             defer block:
                 Py_DecRef(plan)
-            return 0 if Py_IsNone(plan) != 0
+            return null if Py_IsNone(plan) != 0
             try add(search.routes.plans, plan)
             inputs: py::Object = try scope_of(goal, "inputs")
             defer block:
                 Py_DecRef(inputs)
-            _ = |reply|
-                used: darray[i64] =
-                    fitting: bool = try fits(search, plan, inputs, goal)
-                    try write(reply, 0, (1 if fitting else 0))
-                    (try places_used(search, plan, inputs)) if fitting else []
-                _ = try write_places(reply, 1, used[:])
-            1
+            fitting: bool = try fits(search, plan, inputs, goal)
+            used: darray[usize] = (try places_used(search, plan, inputs)) if fitting else []
+            OwnRoute{fits: fitting, used: used}
 
-    public:
-        # The number of a goal's examples, the same for equal ones, or -1 where they cannot be compared.
-        def key_of(examples: py::Object, values: mutable ValueTable&, kinds: view[py::Object]) -> i64 error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # The number of a goal's examples, the same for equal ones, or null where they cannot be compared.
+        def key_of(examples: py::Object, values: mutable ValueTable&, kinds: view[py::Object]) -> usize? error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             pairs: py::Object = try new_list()
             defer block:
                 Py_DecRef(pairs)
@@ -379,25 +354,19 @@ module PythonProposing:
                 defer block:
                     Py_DecRef(output)
                 try PythonCalls::append_new(pairs, (try PythonCalls::pair(inputs, output)))
-            ValueKeys::number(values, pairs, kinds)
+            number: i64 = ValueKeys::number(values, pairs, kinds)
+            return null if number < 0
+            number.usize()
 
-        # What the caller answers to a question of the search.
-        def told(search: PythonSearch&, question: i64, words: view[i64], values: mutable ValueTable&, kinds: view[py::Object], reply: mutable view[i64]) -> i64 error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            asked: Question = get Question.from_value(question) else raise NumberingError.Malformed
-            match asked:
-                Question.Charge: try charged(search, words[0] != 0)
-                Question.Evaluate: try evaluated(search, words)
-                Question.Hints:
-                    try begin_hints(search, words)
-                    0
-                Question.Hint: try hinted(search, words[0])
-                Question.Suggest: try begin_witness(search, words, values, kinds, reply)
-                Question.Next: try go_on(search, words, values, kinds, reply)
-                Question.Answer: try answered(search, words[0], words[1])
-                Question.Leave:
-                    try leave(search, words[0])
-                    0
-                Question.Fallback: try fallen_back(search, words[0], words[1], reply)
+        # How many examples a goal has, their key, and the inputs that it requires.
+        def described(goal: py::Object, values: mutable ValueTable&, kinds: view[py::Object]) -> SuggestedGoal error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            examples: py::Object = try PythonCalls::part(goal, "examples")
+            defer block:
+                Py_DecRef(examples)
+            required: py::Object = try PythonCalls::part(goal, "required")
+            defer block:
+                Py_DecRef(required)
+            SuggestedGoal{examples: PyTuple_Size(examples).usize(), key: try key_of(examples, values, kinds), required: try sorted_places(required)}
 
         # Takes up the names of types, each ended by a space.
         def name_types(search: PythonSearch&, text: view[u8]) -> void error[NumberingError] can[Abort.Panic, Unsafe.PointerArithmetic]:
@@ -414,29 +383,13 @@ module PythonProposing:
             try add(held.messages, (try PythonValues::item(means, ProposingMeans.Nothing.i64().isize())))
             PythonSearch{caller: caller, means: means, kinds: kinds, routes: routes, held: held}
 
-        # The goal of the search as it states it: how many examples it has, their key, and the inputs that it requires.
-        def described_target(target: py::Object, values: mutable ValueTable&, kinds: view[py::Object]) -> (examples: i64, key: i64, required: darray[i64]) error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            examples: py::Object = try PythonCalls::part(target, "examples")
-            defer block:
-                Py_DecRef(examples)
-            required: py::Object = try PythonCalls::part(target, "required")
-            defer block:
-                Py_DecRef(required)
-            (PyTuple_Size(examples).i64(), try key_of(examples, values, kinds), try sorted_places(required))
-
-        # How many inputs a goal has.
-        def width_of(goal: py::Object) -> usize error[NumberingError]:
-            inputs: py::Object = try scope_of(goal, "inputs")
-            defer block:
-                Py_DecRef(inputs)
-            PyTuple_Size(inputs).usize()
-
         # What the search may do, by what the caller has for it.
         def limits(caller: py::Object, fuel: i64, expansions: i64, nested: i64) -> ProposalLimits error[NumberingError]:
             hinted: bool = Py_IsNone(try PythonValues::item(caller, ProposingHeld.Hints.i64().isize())) == 0
             charged: bool = Py_IsNone(try PythonValues::item(caller, ProposingHeld.Charge.i64().isize())) == 0
             questions: bool = Py_IsNone(try PythonValues::item(caller, ProposingHeld.Answer.i64().isize())) == 0
-            ProposalLimits{fuel: fuel, expansions: expansions, nested: nested, hinted: hinted, charged: charged, questions: questions}
+            raise NumberingError.Malformed if fuel < 1 or expansions < 1 or nested < 1
+            ProposalLimits{fuel: fuel.usize(), expansions: expansions.usize(), nested: nested.usize(), hinted: hinted, charged: charged, questions: questions}
 
         # Gives the caller the plan that a route writes for the target.
         def give(search: PythonSearch&, route: view[i64], found: py::Object) -> void error[NumberingError] can[Abort.Panic]:
@@ -450,34 +403,85 @@ module PythonProposing:
                 Py_DecRef(list)
 
 # What a function raises ends the search. The search shows its counts to the caller.
-handler static AskedProposing(search: PythonSearch&, values: mutable ValueTable&, kinds: view[py::Object], reply: mutable view[i64], counts: mutable view[i64]) for ProposalCaller:
-    def ask(question: i64, words: view[i64]) -> i64:
-        catch PythonProposing::told(search, question, words, values, kinds, reply):
+handler static AskedProposing(search: PythonSearch&, values: mutable ValueTable&, kinds: view[py::Object], counts: mutable view[i64]) for RouteProposer:
+    def charge(evaluation: bool) -> bool error[ProposalError]:
+        catch PythonProposing::charged(search, evaluation):
             told: told
-            error _: -1
+            error _: raise ProposalError.Stopped
 
-    def told(place: usize) -> i64:
-        reply[place] if place < reply.len else -2
+    def evaluate(goal: usize, example: usize, route: view[i64]) -> bool error[ProposalError]:
+        catch PythonProposing::evaluated(search, goal.i64(), example.i64(), route):
+            told: told
+            error _: raise ProposalError.Stopped
 
-    def show(place: usize, count: i64) -> void:
-        counts[place] <- count if place < counts.len
+    def begin_hints(goal: usize, level: usize, chosen: ChosenExpert) -> void error[ProposalError]:
+        catch PythonProposing::begin_hints(search, goal.i64(), level.i64(), chosen):
+            _: return
+            error _: raise ProposalError.Stopped
 
-    def named(first: i64, text: view[u8]) -> void:
-        catch PythonProposing::name_types(search, text):
+    def hint(level: usize) -> bool error[ProposalError]:
+        catch PythonProposing::hinted(search, level.i64()):
+            told: told
+            error _: raise ProposalError.Stopped
+
+    def suggest(place: WitnessPlace, goal: usize, chosen: ChosenExpert, hinted: bool, goals: mutable darray[SuggestedGoal]&) -> WitnessMove error[ProposalError]:
+        catch PythonProposing::begin_witness(search, place, goal.i64(), chosen, hinted, values, kinds, goals):
+            step: move_of(step)
+            error _: raise ProposalError.Stopped
+
+    def proceed(place: WitnessPlace, reply: WitnessReply, goals: mutable darray[SuggestedGoal]&) -> WitnessMove error[ProposalError]:
+        catch PythonProposing::go_on(search, place, reply, values, kinds, goals):
+            step: move_of(step)
+            error _: raise ProposalError.Stopped
+
+    def answer(level: usize, goal: usize) -> bool error[ProposalError]:
+        catch PythonProposing::answered(search, level.i64(), goal.i64()):
+            told: told
+            error _: raise ProposalError.Stopped
+
+    def leave(level: usize) -> void error[ProposalError]:
+        catch PythonProposing::leave(search, level.i64()):
+            _: return
+            error _: raise ProposalError.Stopped
+
+    def own_route(goal: usize, fuel: usize) -> OwnRoute? error[ProposalError]:
+        catch PythonProposing::fallen_back(search, goal.i64(), fuel.i64()):
+            own: own
+            error _: raise ProposalError.Stopped
+
+    def show(progress: SearchProgress) -> void:
+        match progress:
+            SearchProgress.Expansions(spent): show_count(counts, 0, spent)
+            SearchProgress.Evaluations(spent): show_count(counts, 1, spent)
+            SearchProgress.Depth(experts): show_count(counts, 2, experts)
+            SearchProgress.Asking(level, expert): show_count(counts, 3 + level, expert)
+
+    def named(first: usize, names: view[u8]) -> void:
+        catch PythonProposing::name_types(search, names):
             _: pass
             error _: pass
+
+# Shows a count that the caller has a place for.
+def show_count(counts: mutable view[i64], place: usize, count: usize) -> void can[Abort.Panic]:
+    counts[place] <- count.i64() if place < counts.len
+
+def move_of(step: WitnessStep) -> WitnessMove:
+    match step:
+        WitnessStep.Ended: WitnessMove.Ended
+        WitnessStep.Suggested: WitnessMove.Suggested
+        WitnessStep.Progressed: WitnessMove.Progressed
+        WitnessStep.Asked: WitnessMove.Asked
 
 module PythonProposals:
     private:
         # Searches for a route, and gives the caller its plan.
         def searched(library: ProposalLibrary&, search: PythonSearch&, request: view[u8], limits: ProposalLimits, values: mutable ValueTable&, kinds: view[py::Object], counts: mutable view[i64], found: py::Object) -> void error[ProposalError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            examples, key, required = |values|
-                catch PythonProposing::described_target((try target_of(search)), values, kinds):
+            wanted: SuggestedGoal = |values|
+                catch PythonProposing::described((try target_of(search)), values, kinds):
                     described: described
                     error _: raise ProposalError.Stopped
-            reply: mutable darray[i64] = [0 for _ in 0..<(try reply_room(library, search))]
-            can ProposalCaller with AskedProposing(search, values, kinds, reply[:], counts):
-                route: darray[i64] = try Proposals::proposed(&library.experts, &library.tables, request, required[:], examples, key, limits)
+            can RouteProposer with AskedProposing(search, values, kinds, counts):
+                route: darray[i64] = try ProposalSearch::proposed(&library.experts, &library.tables, RouteGoal{request: request, examples: wanted.examples, key: wanted.key, required: wanted.required[:]}, limits)
                 return if route.count == 0
                 try give(search, route[:], found)
 
@@ -488,11 +492,6 @@ module PythonProposals:
 
         def target_of(search: PythonSearch&) -> py::Object error[ProposalError]:
             get PyList_GetItem(search.held.goals, 0) else raise ProposalError.Stopped
-
-        def reply_room(library: ProposalLibrary&, search: PythonSearch&) -> usize error[ProposalError] can[Abort.Panic]:
-            catch PythonProposing::width_of(try target_of(search)):
-                width: ProposalGoals::reply_room(&library.experts, width)
-                error _: raise ProposalError.Stopped
 
     public:
         # Adds the plan found for a target to a list, or nothing. `request` is the target's contract like `a seq[b] -> c`.

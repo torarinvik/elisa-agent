@@ -1,0 +1,61 @@
+"""
+Bridges from what one expert says to what another expert says, completed by consumers of the latter (THEORY §36.56 to §36.58).
+
+A source and a teacher that take the same inputs are observed together, and a bridge is fitted from what the source says to
+what the teacher does. A consumer that takes the teacher's type then completes the route from the inputs, without the teacher.
+The program has the experts, numbers them from nought on, fits the bridges and keeps the routes.
+"""
+
+error BridgeError:
+    # No route is wanted.
+    Malformed
+    # The program can't go on.
+    Stopped
+
+effect BridgeBuilder:
+    # Fits a bridge between a source and a teacher in one of the ways, and gives it a number.
+    def fit(source: usize, teacher: usize, way: usize) -> usize error[BridgeError]
+
+    # Takes up a route: a bridge and the consumer that completes it.
+    def complete(bridge: usize, consumer: usize) -> void error[BridgeError]
+
+# What may be bridged. Types have numbers, and an expert without one is left out.
+struct BridgeOffer:
+    # Whether each source takes the inputs, what type each teacher says, and what type each consumer takes.
+    sources: view[bool]
+    said: view[usize?]
+    taken: view[usize?]
+
+struct BridgeRule:
+    # How many ways of fitting there are, and how many routes are wanted at most.
+    ways: usize
+    most: usize
+    # Whether the routes of a pair and a way share one bridge. Otherwise each has its own fitted.
+    shared: bool = true
+
+module Bridging:
+    private:
+        def takes(taken: usize?, said: usize) -> bool:
+            wanted: usize = get taken else return false
+            wanted == said
+
+        # Completes the routes of a pair in one way, no more than `room`, and says how many there were.
+        def completed(offer: BridgeOffer, rule: BridgeRule, source: usize, teacher: usize, said: usize, way: usize, room: usize) -> usize error[BridgeError] can[BridgeBuilder]:
+            for consumer, taken in offer.taken.enumerate() |routes: usize = 0, bridge: usize = 0| -> routes:
+                break if routes >= room
+                continue if not takes(taken, said)
+                bridge <- (try BridgeBuilder.fit(source, teacher, way)) if routes == 0 or not rule.shared else bridge
+                try BridgeBuilder.complete(bridge, consumer)
+                routes <- routes + 1
+
+    public:
+        # Completes routes in the order of the sources, the teachers, the ways and the consumers, and says how many there were.
+        # Nothing is fitted that no consumer takes.
+        def routes(offer: BridgeOffer, rule: BridgeRule) -> usize error[BridgeError] can[BridgeBuilder]:
+            raise BridgeError.Malformed if rule.most == 0
+            for source, fits in offer.sources.enumerate() |routes: usize = 0| -> routes:
+                continue if not fits
+                for teacher, type_said in offer.said.enumerate() |routes|:
+                    said: usize = get type_said else continue
+                    for way in 0..<rule.ways |routes|:
+                        routes <- routes + (try completed(offer, rule, source, teacher, said, way, rule.most - routes))

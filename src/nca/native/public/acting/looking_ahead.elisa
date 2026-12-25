@@ -1,0 +1,24 @@
+"""
+Which actions can be carried on for longest (THEORY §56).
+
+An action lasts one step unless it is ruled out, and one step longer than the longest lasting of the actions that are open in what
+follows it. Where what follows cannot be said, nothing is held against the action. The program holds the situations, one at each
+level, in a handler for `SituationsAhead`: level 0 is where the look begins, and what follows an action at a level takes the place of
+whatever was at the next.
+
+    can SituationsAhead with Mazes(&corridors):
+        longest: darray[usize] = try ActionsAhead::furthest(actions.count, 6)
+"""
+include "./ahead_types.elisa"
+include "../internal/acting/ahead.elisa"
+
+module ActionsAhead:
+    public:
+        # How many steps an action open at level 0 can be carried on, up to `depth`. A level is left as soon as one of its actions
+        # lasts as long as any could.
+        def lasts(action: usize, depth: usize) -> usize error[AheadError] can[SituationsAhead, Memory.Allocate, Abort.Panic]:
+            try LookingAhead::lasts(action, depth)
+
+        # The actions that last longest of the first `count` at level 0, in their order.
+        def furthest(count: usize, depth: usize) -> darray[usize] error[AheadError] can[SituationsAhead, Memory.Allocate, Abort.Panic]:
+            try LookingAhead::furthest(count, depth)

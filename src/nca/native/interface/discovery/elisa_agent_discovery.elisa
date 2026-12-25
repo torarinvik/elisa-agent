@@ -76,13 +76,18 @@ module DiscoveryInterface:
         const Stopped: i32 = 202
         const Deep: i32 = 211
 
-        handler static CalledFeatures(entry: void&, price: void&, context: uintptr) for FeatureCaller:
-            def value(feature: i64, case: i64) -> i64:
-                nothing: i64 = 0
-                entry.call_as[fn(uintptr, i64, i64, i64, i64&, usize) -> i64](context, 0, feature, case, &nothing, 0) can[Unsafe.PointerCast]
+        # An answer below 0 stops.
+        def told(answer: i64) -> i64 error[TreeError]:
+            raise TreeError.Stopped if answer < 0
+            answer
 
-            def propose(cases: view[i64]) -> i64:
-                entry.call_as[fn(uintptr, i64, i64, i64, i64&, usize) -> i64](context, 1, -1, -1, &cases[0], cases.len) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+        handler static CalledFeatures(entry: void&, price: void&, context: uintptr) for FeatureCaller:
+            def value(feature: i64, case: i64) -> i64 error[TreeError]:
+                nothing: i64 = 0
+                try told(entry.call_as[fn(uintptr, i64, i64, i64, i64&, usize) -> i64](context, 0, feature, case, &nothing, 0) can[Unsafe.PointerCast])
+
+            def propose(cases: view[i64]) -> i64 error[TreeError]:
+                try told(entry.call_as[fn(uintptr, i64, i64, i64, i64&, usize) -> i64](context, 1, -1, -1, &cases[0], cases.len) can[Unsafe.PointerCast, Unsafe.PointerArithmetic])
 
             def cost(feature: i64) -> f64:
                 price.call_as[fn(uintptr, i64) -> f64](context, feature) can[Unsafe.PointerCast]

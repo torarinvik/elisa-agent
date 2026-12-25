@@ -1,0 +1,86 @@
+"""
+Heads fitted on what features say, and features refined where no head is right on every case (THEORY §36.40, §36.44).
+
+The program has the features and the heads, and numbers them from nought on. Every feature has heads fitted on it, those given
+first and then the refined ones in the order in which they come.
+"""
+
+error HeadError:
+    # There are no cases, no head is wanted, or more features are given than may be.
+    Malformed
+    # The program can't go on, or gave more than was asked for.
+    Stopped
+
+effect HeadFitter:
+    # Fits heads on what a feature says of every case, at most `most`, and says how many there are. The heads and the feature are
+    # those that the next questions are about.
+    def fit(feature: usize, most: usize) -> usize error[HeadError]
+
+    def right(head: usize, case: usize) -> bool error[HeadError]
+
+    def cost(head: usize) -> f64 error[HeadError]
+
+    # Proposes features in place of the one in hand, at most `most`, from its best head if it has one, and says how many. They have
+    # the numbers after those of the features there were.
+    def refine(feature: usize, head: usize?, most: usize) -> usize error[HeadError]
+
+struct HeadRule:
+    # How many features there are to begin with, and how many there may ever be.
+    features: usize
+    most_features: usize
+    # How many heads are fitted on each, and how many times features are refined.
+    most_heads: usize
+    most_refinements: usize
+    cases: usize
+
+module HeadSearch:
+    private:
+        # The best head of a feature, if it has one, and on how many cases it is right.
+        struct BestHead:
+            head: usize?
+            right: usize
+            cost: f64
+
+        def counted(count: usize, most: usize) -> usize error[HeadError]:
+            raise HeadError.Stopped if count > most
+            count
+
+        def right_on(head: usize, cases: usize) -> usize error[HeadError] can[HeadFitter]:
+            for case in 0..<cases |right: usize = 0| -> right:
+                right <- right + (1 if (try HeadFitter.right(head, case)) else 0)
+
+        def judged(head: usize, cases: usize) -> BestHead error[HeadError] can[HeadFitter]:
+            right: usize = try right_on(head, cases)
+            cost: f64 = try HeadFitter.cost(head)
+            raise HeadError.Stopped if cost != cost
+            BestHead{head: head, right: right, cost: cost}
+
+        def better(head: BestHead, best: BestHead) -> bool:
+            best.head is null or head.right > best.right or (head.right == best.right and head.cost < best.cost)
+
+        # The head that is right most often, of these the one that costs least and of these the first.
+        def best(heads: usize, cases: usize) -> BestHead error[HeadError] can[HeadFitter]:
+            for head in 0..<heads |best: BestHead = BestHead{head: null, right: 0, cost: 0.0}| -> best:
+                found: BestHead = try judged(head, cases)
+                best <- found if better(found, best) else best
+
+        # Fits heads on a feature and refines it where none of them is right on every case and there is room. How many further
+        # features this gave, or null where it was not refined.
+        def fitted(feature: usize, room: usize, rule: HeadRule) -> usize? error[HeadError] can[HeadFitter]:
+            found: BestHead =
+                heads: usize = try counted((try HeadFitter.fit(feature, rule.most_heads)), rule.most_heads)
+                return null if room == 0
+                try best(heads, rule.cases)
+            return null if found.right >= rule.cases
+            try counted((try HeadFitter.refine(feature, found.head, room)), room)
+
+    public:
+        # Fits heads on every feature, and says how many features there were.
+        def searched(rule: HeadRule) -> usize error[HeadError] can[HeadFitter]:
+            raise HeadError.Malformed if rule.features > rule.most_features or rule.most_heads == 0 or rule.cases == 0
+            while feature < features |feature: usize = 0, features: usize = rule.features, refinements: usize = 0| -> features:
+                features, refinements <-
+                    further: usize? = try fitted(feature, (rule.most_features - features if refinements < rule.most_refinements else 0), rule)
+                    more: usize = get further else 0
+                    (features + more, refinements + (0 if further is null else 1))
+                feature <- feature + 1

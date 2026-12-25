@@ -1,0 +1,75 @@
+"""
+Regulates how ready keys are to change and says why they surprise, without Python in the process. The exit code names the first thing
+that is not as it should be.
+"""
+include "learned/key_regulation.elisa"
+
+module RegulatedTests:
+    private:
+        def terms() -> PlasticityTerms:
+            PlasticityTerms{open_at: 0.6, close_at: 0.3, initial: 0.0, rate: 0.5}
+
+        def levels() -> ReasonLevels:
+            ReasonLevels{low: 0.1, nearly: 0.9, half: 0.5, delta: 0.01}
+
+    public:
+        # Surprise opens a key that is not stable. One that is calls for something beside it.
+        def opens() -> bool can[Memory.Allocate, Abort.Panic]:
+            ready: mutable KeyReadiness = get ReadyKeys::opened(terms()) else return false
+            return false if not all window in 0..<4 where observes(&ready, window % 2)
+            return false if ReadyKeys::called(&ready, 0) != KeyCall.Change or ReadyKeys::called(&ready, 1) != KeyCall.Beside or ReadyKeys::called(&ready, 7) != KeyCall.Nothing
+            return false if ReadyKeys::state(&ready, 0).plasticity != 0.75
+            ReadyKeys::settled(&ready, 0)
+            not ReadyKeys::state(&ready, 0).open
+
+        # 10 x 4 / 7 is 5 5/7 and 10 x 3 / 7 is 4 2/7, and the key between is closed.
+        def shares() -> bool can[Memory.Allocate, Abort.Panic]:
+            granted: darray[usize?] =
+                ready: mutable KeyReadiness = get ReadyKeys::opened(terms()) else return false
+                return false if not regulates(&ready, 0, 1.0) or not regulates(&ready, 2, 0.75)
+                ReadyKeys::shares(&ready, 10)
+            granted.count == 3 and is_granted(granted[0], 6) and granted[1] is null and is_granted(granted[2], 4)
+
+        # A key that was right for long and then fails always, which no other expert knows, has changed for good.
+        def explains() -> bool can[Memory.Allocate, Abort.Panic]:
+            records: mutable KeyRecords = get KeySurprises::opened(20, levels(), 2) else return false
+            for case in 0..<220 |records|:
+                KeySurprises::noted(&records, 4, case >= 200, true)
+            return false if not surprises_by(&records, null, SurpriseReason.LastingChange) or not surprises_by(&records, 0.0, SurpriseReason.KnownContext)
+            return false if KeySurprises::due(&records, 4, SurpriseReason.LastingChange) or not KeySurprises::due(&records, 4, SurpriseReason.LastingChange)
+            KeySurprises::settled(&records, 4)
+            surprises_by(&records, null, SurpriseReason.Nothing) and not KeySurprises::due(&records, 4, SurpriseReason.LastingChange)
+
+        def refuses() -> bool can[Memory.Allocate, Abort.Panic]:
+            outside: bool =
+                ready: mutable KeyReadiness = get ReadyKeys::opened(terms()) else return false
+                catch ReadyKeys::observed(&ready, 0, 1.5, 0.0):
+                    _: false
+                    error reason: reason == RegulationError.Setting
+            catch KeySurprises::opened(0, levels(), 2):
+                _: false
+                error reason: outside and reason == RegulationError.Setting
+
+    private:
+        # Whether a window of nothing but surprise is taken in. The second key is stable.
+        def observes(ready: mutable KeyReadiness&, key: usize) -> bool can[Memory.Allocate, Abort.Panic]:
+            catch ReadyKeys::observed(ready, key, 1.0, key.f64()):
+                _: true
+                error _: false
+
+        def regulates(ready: mutable KeyReadiness&, key: usize, level: f64) -> bool can[Memory.Allocate, Abort.Panic]:
+            catch ReadyKeys::regulated(ready, key, level, level):
+                _: true
+                error _: false
+
+        def is_granted(share: usize?, wanted: usize) -> bool:
+            (get share else return false) == wanted
+
+        def surprises_by(records: KeyRecords&, elsewhere: f64?, wanted: SurpriseReason) -> bool can[Abort.Panic]:
+            catch KeySurprises::reason(records, 4, elsewhere):
+                reason: reason == wanted
+                error _: false
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    checks: bool[4] = [RegulatedTests::opens(), RegulatedTests::shares(), RegulatedTests::explains(), RegulatedTests::refuses()]
+    (place.i32() + 1 if found == 0 and not right else found for place, right in checks.enumerate() with found: i32 = 0)

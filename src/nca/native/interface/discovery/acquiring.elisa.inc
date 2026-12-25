@@ -35,9 +35,9 @@ many sets and how many companions of them all there are; status 87 says that the
 the code of each key, `fallback` that of any other key, and `digest` the 32 bytes of the SHA-256 of the quotient as it is
 stored: the canonical JSON of an object with the `fallback` and the `table`, a list of pairs of a key and its code.
 """
-include "../../discovery/bridging.elisa.inc"
-include "../../discovery/heads.elisa.inc"
-include "../../discovery/companions.elisa.inc"
+include "../../public/learned/bridging.elisa"
+include "../../public/learned/heads.elisa"
+include "../../public/learned/companions.elisa"
 include "../../discovery/quotients.elisa.inc"
 include "std:sha256.elisa"
 
@@ -76,41 +76,70 @@ module AcquiringInterface:
         def asked(entry: void&, context: uintptr, question: i64, first: i64, second: i64, third: i64) -> i64 can[Unsafe.PointerCast]:
             entry.call_as[fn(uintptr, i64, i64, i64, i64) -> i64](context, question, first, second, third)
 
-        handler static CalledBridges(entry: void&, context: uintptr) for BridgeCaller:
-            def fit(source: i64, teacher: i64, way: i64) -> i64:
-                asked(entry, context, 0, source, teacher, way) can[Unsafe.PointerCast]
+        # An answer below 0 stops.
+        def bridge_answer(answer: i64) -> usize error[BridgeError]:
+            raise BridgeError.Stopped if answer < 0
+            answer.usize()
 
-            def complete(bridge: i64, consumer: i64) -> i64:
-                asked(entry, context, 1, bridge, consumer, -1) can[Unsafe.PointerCast]
+        def head_answer(answer: i64) -> usize error[HeadError]:
+            raise HeadError.Stopped if answer < 0
+            answer.usize()
 
-        handler static CalledHeads(entry: void&, price: void&, context: uintptr) for HeadCaller:
-            def fit(feature: i64, most: i64) -> i64:
-                asked(entry, context, 0, feature, most, -1) can[Unsafe.PointerCast]
+        # A number, or -1 for none.
+        def number_of(number: usize?) -> i64:
+            known: usize = get number else return -1
+            known.i64()
 
-            def right(head: i64, case: i64) -> i64:
-                asked(entry, context, 1, head, case, -1) can[Unsafe.PointerCast]
+        handler static CalledBridges(entry: void&, context: uintptr) for BridgeBuilder:
+            def fit(source: usize, teacher: usize, way: usize) -> usize error[BridgeError]:
+                try bridge_answer(asked(entry, context, 0, source.i64(), teacher.i64(), way.i64()) can[Unsafe.PointerCast])
 
-            def cost(head: i64) -> f64:
-                price.call_as[fn(uintptr, i64) -> f64](context, head) can[Unsafe.PointerCast]
+            def complete(bridge: usize, consumer: usize) -> void error[BridgeError]:
+                _: usize = try bridge_answer(asked(entry, context, 1, bridge.i64(), consumer.i64(), -1) can[Unsafe.PointerCast])
 
-            def refine(feature: i64, head: i64, most: i64) -> i64:
-                asked(entry, context, 2, feature, head, most) can[Unsafe.PointerCast]
+        handler static CalledHeads(entry: void&, price: void&, context: uintptr) for HeadFitter:
+            def fit(feature: usize, most: usize) -> usize error[HeadError]:
+                try head_answer(asked(entry, context, 0, feature.i64(), most.i64(), -1) can[Unsafe.PointerCast])
 
-        handler static CalledCompanions(entry: void&, context: uintptr) for CompanionCaller:
-            def observe(companion: i64, answers: mutable view[i64]) -> i64:
-                entry.call_as[fn(uintptr, i64, mutable i64&, usize) -> i64](context, companion, &answers[0], answers.len) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+            def right(head: usize, case: usize) -> bool error[HeadError]:
+                (try head_answer(asked(entry, context, 1, head.i64(), case.i64(), -1) can[Unsafe.PointerCast])) != 0
 
-        def bridged(offered: Bridgeable&, rule: BridgeRule&, ask: void&, context: uintptr) -> i64 error[BridgeError] can[Abort.Panic, Unsafe.PointerCast]:
-            can BridgeCaller with CalledBridges(ask, context):
-                return try Bridging::routes(offered, rule)
+            def cost(head: usize) -> f64 error[HeadError]:
+                price.call_as[fn(uintptr, i64) -> f64](context, head.i64()) can[Unsafe.PointerCast]
 
-        def searched(rule: HeadRule&, ask: void&, price: void&, context: uintptr) -> i64 error[HeadError] can[Unsafe.PointerCast]:
-            can HeadCaller with CalledHeads(ask, price, context):
+            def refine(feature: usize, head: usize?, most: usize) -> usize error[HeadError]:
+                try head_answer(asked(entry, context, 2, feature.i64(), number_of(head), most.i64()) can[Unsafe.PointerCast])
+
+        # Numbers are given and taken as they stand in keys.
+        handler static CalledCompanions(entry: void&, context: uintptr) for CompanionObserver:
+            def observe(companion: usize, said: mutable view[ValueKey]) -> void error[CompanionError]:
+                # No number of a case, so that one that the caller leaves out is noticed.
+                said[:] <- [ValueKey{number: said.len} for _ in said]
+                raise CompanionError.Stopped if (entry.call_as[fn(uintptr, i64, mutable usize&, usize) -> i64](context, companion.i64(), &said[0].number, said.len) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]) < 0
+                raise CompanionError.Stopped if any key in said where key.number >= said.len
+
+        def bridged(offer: BridgeOffer, rule: BridgeRule, ask: void&, context: uintptr) -> usize error[BridgeError] can[Abort.Panic, Unsafe.PointerCast]:
+            can BridgeBuilder with CalledBridges(ask, context):
+                return try Bridging::routes(offer, rule)
+
+        def searched(rule: HeadRule, ask: void&, price: void&, context: uintptr) -> usize error[HeadError] can[Unsafe.PointerCast]:
+            can HeadFitter with CalledHeads(ask, price, context):
                 return try HeadSearch::searched(rule)
 
-        def refined(keys: view[i64], labels: view[i64], rule: CompanionRule&, observe: void&, context: uintptr) -> NumberRows error[CompanionError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            can CompanionCaller with CalledCompanions(observe, context):
-                return try Companions::refined(keys, labels, rule)
+        def refined(keys: view[i64], labels: view[i64], rule: CompanionRule, observe: void&, context: uintptr) -> darray[darray[usize]] error[CompanionError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            raise CompanionError.Malformed if not Decoders::fits(keys, labels, keys.len.i64(), keys.len.i64())
+            said: darray[ValueKey] = [ValueKey{number: key.usize()} for key in keys]
+            wanted: darray[ValueKey] = [ValueKey{number: label.usize()} for label in labels]
+            can CompanionObserver with CalledCompanions(observe, context):
+                return try Companions::refined(said[:], wanted[:], rule)
+
+        # A type below 0 is none.
+        def type_of(number: i64) -> usize?:
+            return null if number < 0
+            number.usize()
+
+        def types_of(numbers: view[i64]) -> darray[usize?] can[Memory.Allocate]:
+            [type_of(number) for number in numbers]
 
         def write(numbers: view[i64], output: mutable view[i64]) -> void can[Abort.Panic]:
             output[0:numbers.len] <- numbers
@@ -128,35 +157,46 @@ module AcquiringInterface:
             digest[0:hashed.len] <- hashed[:]
 
     public:
-        def complete(sources: view[u8], said: view[i64], taken: view[i64], rule: ElisaAgentBridgeRule&, ask: uintptr, context: uintptr, routes: mutable view[i64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+        def complete(sources: view[u8], said: view[i64], taken: view[i64], rule: ElisaAgentBridgeRule&, ask: uintptr, context: uintptr, routes: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if ask == 0 or routes.len != 1
-            offered: Bridgeable = Bridgeable{sources: sources, said: said, taken: taken}
-            wanted: BridgeRule = BridgeRule{ways: rule.ways, most: rule.most, shared: rule.shared != 0}
-            catch bridged(&offered, &wanted, (ask.cast[void&] can Unsafe.PointerCast), context):
+            return Malformed if rule.ways < 0 or rule.most < 1
+            fitting: darray[bool] = [source != 0 for source in sources]
+            given: darray[usize?] = types_of(said)
+            wanted: darray[usize?] = types_of(taken)
+            offer: BridgeOffer = BridgeOffer{sources: fitting[:], said: given[:], taken: wanted[:]}
+            catch bridged(offer, BridgeRule{ways: rule.ways.usize(), most: rule.most.usize(), shared: rule.shared != 0}, (ask.cast[void&] can Unsafe.PointerCast), context):
                 count:
-                    routes[0] <- count
+                    routes[0] <- count.i64()
                     Success
                 error reason: Malformed if reason == BridgeError.Malformed else Stopped
 
         def search(rule: ElisaAgentHeadRule&, ask: uintptr, price: uintptr, context: uintptr, features: mutable view[i64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
             return Shape if ask == 0 or price == 0 or features.len != 1
-            wanted: HeadRule = HeadRule{features: rule.features, most_features: rule.most_features, most_heads: rule.most_heads, most_refinements: rule.most_refinements, cases: rule.cases}
-            catch searched(&wanted, (ask.cast[void&] can Unsafe.PointerCast), (price.cast[void&] can Unsafe.PointerCast), context):
+            return Malformed if rule.features < 0 or rule.most_features < 0 or rule.most_heads < 0 or rule.most_refinements < 0 or rule.cases < 0
+            wanted: HeadRule =
+                HeadRule{features: rule.features.usize(), most_features: rule.most_features.usize(), most_heads: rule.most_heads.usize(), most_refinements: rule.most_refinements.usize(), cases: rule.cases.usize()}
+            catch searched(wanted, (ask.cast[void&] can Unsafe.PointerCast), (price.cast[void&] can Unsafe.PointerCast), context):
                 count:
-                    features[0] <- count
+                    features[0] <- count.i64()
                     Success
                 error reason: Malformed if reason == HeadError.Malformed else Stopped
 
         def refine(keys: view[i64], labels: view[i64], rule: ElisaAgentCompanionRule&, observe: uintptr, context: uintptr, companions: mutable view[i64], ends: mutable view[i64], sizes: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             return Shape if observe == 0 or sizes.len != 2
-            wanted: CompanionRule = CompanionRule{companions: rule.companions, together: rule.together, tried: rule.tried, wanted: rule.wanted, early: rule.early != 0}
-            catch refined(keys, labels, &wanted, (observe.cast[void&] can Unsafe.PointerCast), context):
+            return Malformed if rule.companions < 0 or rule.together < 1 or rule.tried < 1 or rule.wanted < 1
+            wanted: CompanionRule =
+                CompanionRule{companions: rule.companions.usize(), together: rule.together.usize(), tried: rule.tried.usize(), wanted: rule.wanted.usize(), early: rule.early != 0}
+            catch refined(keys, labels, wanted, (observe.cast[void&] can Unsafe.PointerCast), context):
                 sets:
-                    sizes[0] <- sets.ends.count.i64()
-                    sizes[1] <- sets.values.count.i64()
-                    return Small if ends.len < sets.ends.count or companions.len < sets.values.count
-                    write(sets.ends[:], ends)
-                    write(sets.values[:], companions)
+                    listed: darray[i64] = [companion.i64() for one in sets for companion in one]
+                    sizes[0] <- sets.count.i64()
+                    sizes[1] <- listed.count.i64()
+                    return Small if ends.len < sets.count or companions.len < listed.count
+                    _: i64 =
+                        for number, one in sets.enumerate() |ends, end: i64 = 0| -> end:
+                            end <- end + one.count.i64()
+                            ends[number] <- end
+                    write(listed[:], companions)
                     Success
                 error reason: Malformed if reason == CompanionError.Malformed else Stopped
 

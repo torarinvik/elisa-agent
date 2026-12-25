@@ -1,14 +1,5 @@
 """Exact ratios of integers."""
-error RatioError:
-    # A number is outside what it may be.
-    Outside
-    # A ratio in its lowest terms does not fit 64-bit integers.
-    Large
-
-# In its lowest terms, `under` above 0.
-struct Ratio:
-    over: i64
-    under: i64
+include "../public/teaching/passing_types.elisa"
 
 module Ratios:
     private:

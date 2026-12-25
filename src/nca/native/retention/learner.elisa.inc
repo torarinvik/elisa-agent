@@ -17,35 +17,7 @@ include "./fitting.elisa.inc"
 include "./sampling.elisa.inc"
 include "./testing.elisa.inc"
 include "../learning/version_space.elisa.inc"
-
-error LearnerError:
-    # The arguments do not belong together.
-    Shape
-    # A chance, a limit or a level is out of range.
-    Setting
-    # No version, route or case has this number.
-    Unknown
-    # The cases' bytes would pass what the learner may keep.
-    Full
-    # A route that would change has no evidence, or lost some to a forced eviction.
-    Evidence
-    # Too few cases for what was asked.
-    Few
-    # A library could not be opened, or lacks a function it needs.
-    Unavailable
-    # A library broke its contract.
-    Response
-    # The saved learner is not whole.
-    Damaged
-
-struct LearnerSettings:
-    # The most bytes of one answer, and of all cases' inputs and labels.
-    answer_bytes: i64
-    case_bytes: i64
-    # The least chance an answer needs to stand.
-    confidence: f64
-    # The chance that any screening ever wrongly finds that no rule can answer a route.
-    screening: f64
+include "../public/learned/kept_learner_types.elisa"
 
 # Cases in the order they came, their inputs and labels packed.
 struct CasePool:

@@ -1,0 +1,122 @@
+"""
+Finds which part of a structure stands for which of another, walks graphs of parts, tells the states of a tree apart and chooses what
+to ask, without Python in the process. The exit code names the first thing that is not as it should be.
+"""
+include "relations/structures.elisa"
+include "learned/part_graphs.elisa"
+include "learned/tree_states.elisa"
+include "searching/unmet_inputs.elisa"
+
+# Node 4 is made of 3 and 1, and 3 of 1 and 2. Node 5 is made of itself.
+handler static Made() for GraphLinks:
+    def parts(node: i64, found: mutable darray[i64]&) -> void error[GraphError]:
+        raise GraphError.Stopped if node > 5
+        match node:
+            4: found.extend([3, 1])
+            3: found.extend([1, 2])
+            5: found.extend([5])
+            _: pass
+
+handler static Shelf(kept: mutable darray[i64]&) for GraphKeeper:
+    def keep(node: i64) -> void error[GraphError]:
+        kept.push(node)
+
+module StructuredTests:
+    private:
+        def joined(joins: view[PartJoin], doubts: view[StructureDoubt], marks: view[i64]) -> PartStructure:
+            PartStructure{marks: marks, joins: joins, doubts: doubts}
+
+        def kept_from(root: i64, kept: mutable darray[i64]&) -> void error[GraphError] can[Memory.Allocate, Abort.Panic]:
+            roots: i64[1] = [root]
+            can GraphLinks with Made():
+                can GraphKeeper with Shelf(kept):
+                    try PartGraphs::keep(roots[:])
+
+        def refuses(root: i64, wanted: GraphError) -> bool can[Memory.Allocate, Abort.Panic]:
+            kept: mutable darray[i64] = []
+            catch kept_from(root, &kept):
+                _: false
+                error reason: reason == wanted and kept.count == 0
+
+        def tree_of(root: i64) -> TreeTable error[GraphError] can[Memory.Allocate, Abort.Panic]:
+            can GraphLinks with Made():
+                return try PartGraphs::tree(root)
+
+    public:
+        # A chain with its marked end first is the same as one with that last, and a ring is not a chain.
+        def renames() -> bool can[Memory.Allocate, Abort.Panic, Unsafe.UncheckedIndex]:
+            marks: i64[4] = [7, 0, 0, 7]
+            joins: PartJoin[3] = [PartJoin{one: 0, other: 1}, PartJoin{one: 2, other: 1}, PartJoin{one: 2, other: 0}]
+            ways: DoubtWay[2] = [DoubtWay{joins: joins[0:0]}, DoubtWay{joins: joins[2:3]}]
+            unsure: StructureDoubt[1] = [StructureDoubt{ways: ways[:]}]
+            first: PartStructure = joined(joins[0:2], unsure[0:0], marks[0:3])
+            turned(&first, joined(joins[0:2], unsure[0:0], marks[1:4])) and not turned(&first, joined(joins[:], unsure[0:0], marks[1:4])) and doubted(&first, joined(joins[0:2], unsure[:], marks[1:4]))
+
+        # Whether each part of the first stands for the one as far from the end of the second.
+        def turned(first: PartStructure&, second: PartStructure) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.UncheckedIndex]:
+            found: darray[usize]? = get Structures::renaming(first, &second) else return false
+            if found is partners:
+                all part, partner in partners.enumerate() where partner == 2 - part
+            else:
+                false
+
+        # What may be a ring or a chain has two readings, of which one is the chain.
+        def doubted(chain: PartStructure&, unsure: PartStructure) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.UncheckedIndex]:
+            return false if (get Structures::readings(&unsure) else 0) != 2 or not (get Structures::may_be_alike(chain, &unsure, 8) else false)
+            first: darray[PartJoin] = get Structures::reading(&unsure, 0) else return false
+            second: darray[PartJoin] = get Structures::reading(&unsure, 1) else return false
+            first.count == 2 and second.count == 3
+
+        def walks() -> bool can[Memory.Allocate, Abort.Panic]:
+            kept: mutable darray[i64] = []
+            catch kept_from(4, &kept):
+                _: pass
+                error _: return false
+            wanted: i64[4] = [1, 2, 3, 4]
+            kept.count == 4 and (all place, node in kept.enumerate() where node == wanted[place]) and refuses(5, GraphError.Cycle) and refuses(6, GraphError.Stopped)
+
+        def tables() -> bool can[Memory.Allocate, Abort.Panic]:
+            _ =
+                table: TreeTable = get tree_of(3) else return false
+                return false if table.nodes.count != 3 or table.nodes[2] != 2 or table.firsts[0] != 1 or table.firsts[2] != 3
+            shared: bool =
+                catch tree_of(4):
+                    _: false
+                    error reason: reason == GraphError.Shared
+            shared and checked(1, 1) and not checked(0, 1) and not checked(1, 0)
+
+        # Whether a table whose first node leads to CHILD, and that asks the first of so many features, is taken.
+        def checked(child: i64, features: usize) -> bool can[Memory.Allocate, Abort.Panic]:
+            children: i64[1] = [child]
+            nodes: TableNode[2] = [TableNode{feature: 0, children: children[:]}, TableNode{feature: null, children: children[0:0]}]
+            catch PartGraphs::check(nodes[:], features):
+                _: true
+                error _: false
+
+        def tells_apart() -> bool can[Memory.Allocate, Abort.Panic]:
+            learned: LearnedStates =
+                first: CountedLabel[2] = [CountedLabel{label: "1"[:], cases: 3}, CountedLabel{label: "2"[:], cases: 1}]
+                second: CountedLabel[2] = [first[1], first[0]]
+                nodes: AnsweringNode[3] = [AnsweringNode{chosen: "2"[:], counts: first[:]}, AnsweringNode{chosen: "1"[:], counts: first[:]}, AnsweringNode{chosen: "1"[:], counts: second[:]}]
+                get TreeStateTypes::coded(nodes[:]) else return false
+            states: darray[usize] = TreeStateTypes::states(&learned)
+            meaning: darray[u8] = get TreeStateTypes::meaning(&learned, "\"digit\""[:]) else return false
+            wanted: view[u8] = "{\"format\":\"empirical-node-counts-v1\",\"states\":[{\"chosen\":1,\"counts\":[[1,3],[2,1]]},{\"chosen\":2,\"counts\":[[1,3],[2,1]]}],\"target\":\"digit\"}"[:]
+            states[0] == 1 and states[1] == 0 and states[2] == 0 and TreeStateTypes::count(&learned) == 2 and meaning.count == wanted.len and all place, byte in meaning.enumerate() where byte == wanted[place]
+
+        # The second input has fewer unmet readings than the first, but all of one thing.
+        def asks() -> bool can[Memory.Allocate, Abort.Panic]:
+            met: mutable bool[4] = []
+            chosen: darray[usize] =
+                numbers: usize[5] = [0, 1, 2, 2, 3]
+                things: usize[4] = [0, 1, 2, 2]
+                inputs: ReadInput[3] = [ReadInput{readings: numbers[0:3]}, ReadInput{readings: numbers[3:5]}, ReadInput{readings: numbers[4:5]}]
+                catch UnmetInputs::chosen(inputs[:], things[0:2], met[:], 1):
+                    _: return false
+                    error _: pass
+                get UnmetInputs::chosen(inputs[:], things[:], met[:], 9) else return false
+            chosen.count == 2 and chosen[0] == 1 and chosen[1] == 0 and all each in met where each
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.UncheckedIndex]:
+    checks: bool[5] = [StructuredTests::renames(), StructuredTests::walks(), StructuredTests::tables(), StructuredTests::tells_apart(), StructuredTests::asks()]
+    (place.i32() + 1 if found == 0 and not right else found for place, right in checks.enumerate() with found: i32 = 0)

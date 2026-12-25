@@ -1,5 +1,5 @@
 """
-The C interface of keeping the hypotheses that agree with what was observed (`searches/agreeing.elisa.inc`), from which
+The C interface of keeping the hypotheses that agree with what was observed (`public/searching/agreeing_hypotheses.elisa`), from which
 the compiler also generates `elisa_agent_agreements.h`. It is part of the same library as `elisa_agent.elisa`, whose rules
 on ownership, errors, threads and compatibility hold here too, and whose `elisa_agent_status_text` describes the statuses.
 
@@ -24,7 +24,8 @@ takes the next part of the last family.
 """
 include "std:elisacore_runtime_prelude.elisa"
 
-include "../../searches/agreeing.elisa.inc"
+include "../../public/searching/agreeing_hypotheses.elisa"
+include "../../searches/wide_numbers.elisa.inc"
 
 module AgreementInterface:
     private:
@@ -36,12 +37,17 @@ module AgreementInterface:
         const Refuted: i32 = 209
         const Divided: i32 = 210
 
-        handler static CalledHypotheses(entry: void&, context: uintptr) for AgreementCaller:
-            def agrees(family: i64, part: i64, case: i64) -> i64:
-                entry.call_as[fn(uintptr, i64, i64, i64, i64) -> i64](context, 0, family, part, case) can[Unsafe.PointerCast]
+        # An answer below 0 stops.
+        def told(answer: i64) -> usize error[AgreementError]:
+            raise AgreementError.Stopped if answer < 0
+            answer.usize()
 
-            def answer(family: i64, part: i64, input: i64) -> i64:
-                entry.call_as[fn(uintptr, i64, i64, i64, i64) -> i64](context, 1, family, part, input) can[Unsafe.PointerCast]
+        handler static CalledHypotheses(entry: void&, context: uintptr) for AgreementHost:
+            def agrees(family: usize, part: usize, case: usize) -> bool error[AgreementError]:
+                (try told(entry.call_as[fn(uintptr, i64, i64, i64, i64) -> i64](context, 0, family.i64(), part.i64(), case.i64()) can[Unsafe.PointerCast])) != 0
+
+            def answer(family: usize, part: usize, input: usize) -> ValueKey error[AgreementError]:
+                ValueKey{number: try told(entry.call_as[fn(uintptr, i64, i64, i64, i64) -> i64](context, 1, family.i64(), part.i64(), input.i64()) can[Unsafe.PointerCast])}
 
             def begin() -> void:
                 pass
@@ -53,56 +59,79 @@ module AgreementInterface:
                 AgreementError.Refuted: Refuted
                 AgreementError.Divided: Divided
 
-        def fitted(ends: view[i64], cases: i64, kept_ends: mutable view[i64], evaluations: mutable view[i64], ask: void&, context: uintptr) -> darray[i64] error[AgreementError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            can AgreementCaller with CalledHypotheses(ask, context):
-                return try Agreements::fitted(ends, cases, kept_ends, evaluations)
+        def fitted(ends: view[usize], cases: usize, asked: mutable usize&, ask: void&, context: uintptr) -> AgreeingParts error[AgreementError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can AgreementHost with CalledHypotheses(ask, context):
+                return try Agreements::fitted(ends, cases, asked)
 
-        def united(ends: view[i64], evaluations: mutable view[i64], ask: void&, context: uintptr) -> void error[AgreementError] can[Abort.Panic, Unsafe.PointerCast]:
-            can AgreementCaller with CalledHypotheses(ask, context):
-                try Agreements::united(ends, evaluations)
+        def united(ends: view[usize], asked: mutable usize&, ask: void&, context: uintptr) -> void error[AgreementError] can[Abort.Panic, Unsafe.PointerCast]:
+            can AgreementHost with CalledHypotheses(ask, context):
+                try Agreements::united(ends, 0, asked)
 
-        def questioned(ends: view[i64], inputs: i64, evaluations: mutable view[i64], ask: void&, context: uintptr) -> i64 error[AgreementError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            can AgreementCaller with CalledHypotheses(ask, context):
-                return try Agreements::question(ends, inputs, evaluations)
+        def questioned(ends: view[usize], inputs: usize, asked: mutable usize&, ask: void&, context: uintptr) -> usize? error[AgreementError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can AgreementHost with CalledHypotheses(ask, context):
+                return try Agreements::question(ends, inputs, asked)
+
+        # Where families end, or nothing where a number is below 0.
+        def families_of(ends: view[i64]) -> darray[usize]? can[Memory.Allocate]:
+            return null if any end in ends where end < 0
+            [end.usize() for end in ends]
 
     public:
         def fit(ends: view[i64], cases: i64, ask: uintptr, context: uintptr, kept: mutable view[i64], kept_ends: mutable view[i64], evaluations: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if ask == 0 or evaluations.len != 1 or kept_ends.len != ends.len or (ends.len > 0 and kept.len.i64() < ends[ends.len - 1])
-            catch fitted(ends, cases, kept_ends, evaluations, (ask.cast[void&] can Unsafe.PointerCast), context):
-                parts:
-                    kept[0:parts.len] <- parts
+            return Malformed if cases < 0
+            families: darray[usize] = get families_of(ends) else return Malformed
+            asked: mutable usize = 0
+            defer block:
+                evaluations[0] <- evaluations[0] + asked.i64()
+            catch fitted(families[:], cases.usize(), &asked, (ask.cast[void&] can Unsafe.PointerCast), context):
+                left:
+                    kept[0:left.parts.count] <- [part.i64() for part in left.parts]
+                    kept_ends[:] <- [end.i64() for end in left.ends]
                     Success
                 error reason: status(reason)
 
-        def unite(ends: view[i64], ask: uintptr, context: uintptr, evaluations: mutable view[i64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+        def unite(ends: view[i64], ask: uintptr, context: uintptr, evaluations: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if ask == 0 or evaluations.len != 1
-            catch united(ends, evaluations, (ask.cast[void&] can Unsafe.PointerCast), context):
+            families: darray[usize] = get families_of(ends) else return Malformed
+            asked: mutable usize = 0
+            defer block:
+                evaluations[0] <- evaluations[0] + asked.i64()
+            catch united(families[:], &asked, (ask.cast[void&] can Unsafe.PointerCast), context):
                 _: Success
                 error reason: status(reason)
 
         def question(ends: view[i64], inputs: i64, ask: uintptr, context: uintptr, input: mutable view[i64], evaluations: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if ask == 0 or evaluations.len != 1 or input.len != 1
-            catch questioned(ends, inputs, evaluations, (ask.cast[void&] can Unsafe.PointerCast), context):
+            return Malformed if inputs < 0
+            families: darray[usize] = get families_of(ends) else return Malformed
+            asked: mutable usize = 0
+            defer block:
+                evaluations[0] <- evaluations[0] + asked.i64()
+            catch questioned(families[:], inputs.usize(), &asked, (ask.cast[void&] can Unsafe.PointerCast), context):
                 found:
-                    input[0] <- found
+                    input[0] <- found.i64() if found is not null else -1
                     Success
                 error reason: status(reason)
 
         def products(ends: view[i64], digits: mutable view[u8], count: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
             return Shape if count.len != 1
-            catch Agreements::products(ends):
-                told:
-                    count[0] <- told.count.i64()
-                    return Small if told.count > digits.len
-                    digits[0:told.len] <- told
+            families: darray[usize] = get families_of(ends) else return Malformed
+            catch Agreements::products(families[:]):
+                many:
+                    written: darray[u8] = WideNumbers::digits(many)
+                    count[0] <- written.count.i64()
+                    return Small if written.count > digits.len
+                    digits[0:written.len] <- written
                     Success
                 error reason: status(reason)
 
         def product(ends: view[i64], number: view[u8], parts: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
             return Shape if parts.len != ends.len
-            catch Agreements::product(ends, number):
+            families: darray[usize] = get families_of(ends) else return Malformed
+            catch Agreements::product(families[:], WideNumbers::read(number)):
                 chosen:
-                    parts[0:chosen.len] <- chosen
+                    parts[:] <- [part.i64() for part in chosen]
                     Success
                 error reason: status(reason)
 

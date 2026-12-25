@@ -1,0 +1,96 @@
+"""
+When what answers for a key may change, and when something new is due for it (THEORY §43.8, §86). Keys are numbers of the program's,
+from 0 on, and there is a place for each up to the greatest used.
+
+`ReadyKeys` raises a key's plasticity by surprise and damps it by stability, and splits a budget of changes among the keys that are
+open. `KeySurprises` keeps a record of how a key's cases went and says why it surprises.
+
+    ready: mutable KeyReadiness = try ReadyKeys::opened(PlasticityTerms{open_at: 0.6, close_at: 0.3, initial: 0.0, rate: 0.5})
+    _ = try ReadyKeys::observed(&ready, key, surprise, stability)
+    match ReadyKeys::called(&ready, key):
+        KeyCall.Change: ...
+"""
+include "./regulation_types.elisa"
+include "../internal/learned/regulating.elisa"
+
+struct KeyReadiness:
+    memory: owned region
+    table: mutable PlasticityTable @memory
+
+struct KeyRecords:
+    memory: owned region
+    cases: mutable ReasonCases @memory
+    due: mutable DueTable @memory
+
+module RegulatedShares:
+    public:
+        def fit(share: f64) -> bool:
+            share >= 0.0 and share <= 1.0
+
+module ReadyKeys:
+    public:
+        def opened(terms: PlasticityTerms) -> KeyReadiness error[RegulationError] can[Memory.Allocate, Abort.Panic]:
+            raise RegulationError.Setting if not PlasticityTables::terms_fit(terms)
+            region memory(4096)
+            KeyReadiness{memory: move memory, table: PlasticityTables::empty(terms)}
+
+        # Takes in one window's surprise and stability, both shares, and gives what the key has come to.
+        def observed(ready: mutable KeyReadiness&, key: usize, surprise: f64, stability: f64) -> KeyPlasticity error[RegulationError] can[Memory.Allocate, Abort.Panic]:
+            raise RegulationError.Setting if not RegulatedShares::fit(surprise) or not RegulatedShares::fit(stability)
+            _: f64 = PlasticityTables::observed(&ready.table, key.i64(), surprise, stability)
+            PlasticityTables::of(&ready.table, key.i64())
+
+        # Sets a key's plasticity and need, for a program that regulates them by a rule of its own.
+        def regulated(ready: mutable KeyReadiness&, key: usize, plasticity: f64, need: f64) -> KeyPlasticity error[RegulationError] can[Memory.Allocate, Abort.Panic]:
+            raise RegulationError.Setting if not RegulatedShares::fit(plasticity) or not RegulatedShares::fit(need)
+            PlasticityTables::regulated(&ready.table, key.i64(), plasticity, need)
+            PlasticityTables::of(&ready.table, key.i64())
+
+        def state(ready: KeyReadiness&, key: usize) -> KeyPlasticity can[Abort.Panic]:
+            PlasticityTables::of(&ready.table, key.i64())
+
+        def called(ready: KeyReadiness&, key: usize) -> KeyCall can[Abort.Panic]:
+            PlasticityTables::asked(&ready.table, key.i64())
+
+        # A change was admitted for the key, which closes.
+        def settled(ready: mutable KeyReadiness&, key: usize) -> void can[Memory.Allocate, Abort.Panic]:
+            PlasticityTables::settled(&ready.table, key.i64())
+
+        # Splits a budget among the open keys in proportion to their plasticity, exactly: one place for each key, null where it is
+        # not open. All are null where none is.
+        def shares(ready: KeyReadiness&, budget: u32) -> darray[usize?] can[Memory.Allocate, Abort.Panic]:
+            [granted_of(share) for share in PlasticityTables::allocated(&ready.table, budget.i64())]
+
+    private:
+        def granted_of(share: i64) -> usize?:
+            return null if share < 0
+            share.usize()
+
+module KeySurprises:
+    public:
+        # The `latest` cases of a key are compared with those before them. Something new is due for a key once a reason that calls for
+        # it has held for so many `windows` running.
+        def opened(latest: usize, levels: ReasonLevels, windows: usize) -> KeyRecords error[RegulationError] can[Memory.Allocate, Abort.Panic]:
+            raise RegulationError.Setting if latest == 0 or windows == 0 or not SurpriseReasons::levels_fit(levels)
+            region memory(4096)
+            KeyRecords{memory: move memory, cases: ReasonTables::empty(latest, levels), due: DueTables::empty(windows.i64())}
+
+        # Whether what answers for the key failed a case, and whether the situation was familiar.
+        def noted(records: mutable KeyRecords&, key: usize, failed: bool, familiar: bool) -> void can[Memory.Allocate, Abort.Panic]:
+            ReasonTables::noted(&records.cases, key.i64(), failed, familiar)
+
+        # Why the key surprises. `elsewhere` is the least share of its latest failures that another expert fails too, or null where
+        # none was tried.
+        def reason(records: KeyRecords&, key: usize, elsewhere: f64?) -> SurpriseReason error[RegulationError] can[Abort.Panic]:
+            share: f64 = get elsewhere else return SurpriseReasons::reason(ReasonTables::shown(&records.cases, key.i64(), -1.0), records.cases.levels)
+            raise RegulationError.Setting if not RegulatedShares::fit(share)
+            SurpriseReasons::reason(ReasonTables::shown(&records.cases, key.i64(), share), records.cases.levels)
+
+        # Takes in a window's reason. Gives whether something new is now due for the key.
+        def due(records: mutable KeyRecords&, key: usize, reason: SurpriseReason) -> bool can[Memory.Allocate, Abort.Panic]:
+            DueTables::noted(&records.due, key.i64(), reason)
+
+        # Something was admitted for the key, whose record starts again.
+        def settled(records: mutable KeyRecords&, key: usize) -> void can[Memory.Allocate, Abort.Panic]:
+            ReasonTables::settled(&records.cases, key.i64())
+            DueTables::settled(&records.due, key.i64())

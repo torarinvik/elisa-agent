@@ -1,0 +1,111 @@
+"""
+The account of the questions that a search puts to someone who answers them for the program, at most `limit` of them.
+
+A batch of questions is begun as a whole or refused as a whole: those not answered before, each counted once, must fit within the
+limit together with what other batches still hold. A question is charged when it is about to be asked, so also if the asking
+fails, and one answered before costs nothing. Answers stay with the program, which numbers them.
+
+    batch: mutable QuestionBatch = get QuestionAccounts::begun(&account, questions[:]) else return
+    while QuestionAccounts::next(&account, &batch) is place |account, batch|:
+        QuestionAccounts::answered(&account, &batch, ask(questions[place]))
+    answers: darray[usize] = QuestionAccounts::answers(&batch)
+
+A batch that is given up is handed to `released`, so that others may ask what it held.
+"""
+include "../internal/planning/numbered_rows.elisa"
+include "../learned/value_keys.elisa"
+
+struct QuestionAccount:
+    memory: owned region
+    limit: usize
+    asked: mutable usize
+    # What batches under way have still to ask.
+    reserved: mutable usize
+    # The program's number of the answer to each question with a key.
+    answers: mutable NumberMap @memory
+
+struct QuestionBatch:
+    memory: owned region
+    questions: darray[ValueKey?] @memory
+    fresh: darray[bool] @memory
+    answers: mutable darray[usize?] @memory
+    held: mutable usize
+    # The place of the question being asked, or the first yet to be looked at.
+    place: mutable usize
+
+module QuestionAccounts:
+    public:
+        def opened(limit: usize) -> QuestionAccount can[Memory.Allocate, Abort.Panic]:
+            region memory(4096)
+            QuestionAccount{memory: move memory, limit: limit, asked: 0, reserved: 0, answers: NumberMaps::empty()}
+
+        # How many questions were charged.
+        def asked(account: QuestionAccount&) -> usize:
+            account.asked
+
+        def reserved(account: QuestionAccount&) -> usize:
+            account.reserved
+
+        # Whether the questions not answered before fit within the limit. A question without a key equals no other.
+        def fits(account: QuestionAccount&, questions: view[ValueKey?]) -> bool can[Memory.Allocate, Abort.Panic]:
+            wanted: darray[bool] = fresh(account, questions)
+            account.asked + account.reserved + counted(wanted[:]) <= account.limit
+
+        # A batch, or null where its questions do not fit.
+        def begun(account: mutable QuestionAccount&, questions: view[ValueKey?]) -> QuestionBatch? can[Memory.Allocate, Abort.Panic]:
+            return null if not fits(account, questions)
+            region memory(1024)
+            wanted: darray[bool] @memory = fresh(account, questions)
+            held: usize = counted(wanted[:])
+            account.reserved <- account.reserved + held
+            QuestionBatch{memory: move memory, questions: questions.clone(), fresh: wanted, answers: [null for _ in questions], held: held, place: 0}
+
+        # The place of the next question to ask, which is charged, or null where all are answered.
+        def next(account: mutable QuestionAccount&, batch: mutable QuestionBatch&) -> usize? can[Abort.Panic]:
+            while batch.place < batch.fresh.count and not batch.fresh[batch.place] |batch|:
+                batch.answers[batch.place] <- known(account, batch.questions[batch.place])
+                batch.place <- batch.place + 1
+            return null if batch.place == batch.fresh.count
+            batch.held <- batch.held - 1
+            account.reserved <- account.reserved - 1
+            account.asked <- account.asked + 1
+            batch.place
+
+        # Keeps the program's number of the answer to the question that `next` gave.
+        def answered(account: mutable QuestionAccount&, batch: mutable QuestionBatch&, answer: usize) -> void can[Memory.Allocate, Abort.Panic]:
+            if batch.questions[batch.place] is question:
+                NumberMaps::put(&account.answers, question.number.i64(), answer.i64())
+            batch.answers[batch.place] <- answer
+            batch.place <- batch.place + 1
+
+        # Whether `next` gave a question that has no answer yet.
+        def asking(batch: QuestionBatch&) -> bool can[Abort.Panic]:
+            batch.place < batch.fresh.count and batch.fresh[batch.place]
+
+        # The answer to each question, null where there is none yet.
+        def answers(batch: QuestionBatch&) -> darray[usize?] can[Memory.Allocate, Abort.Panic]:
+            batch.answers[:].clone()
+
+        # Gives back what the batch holds and will not ask.
+        def released(account: mutable QuestionAccount&, batch: mutable QuestionBatch&) -> void:
+            account.reserved <- account.reserved - batch.held
+            batch.held <- 0
+
+    private:
+        # Whether each question has to be asked: no answer is known and it does not come before in the batch.
+        def fresh(account: QuestionAccount&, questions: view[ValueKey?]) -> darray[bool] can[Memory.Allocate, Abort.Panic]:
+            for question in questions |seen: NumberMap = NumberMaps::empty(), wanted: darray[bool] = []| -> wanted:
+                if question is key:
+                    wanted.push(not (NumberMaps::holds(&account.answers, key.number.i64()) or NumberMaps::holds(&seen, key.number.i64())))
+                    NumberMaps::put(&seen, key.number.i64(), 0)
+                else:
+                    wanted.push(true)
+
+        def known(account: QuestionAccount&, question: ValueKey?) -> usize? can[Abort.Panic]:
+            key: ValueKey = get question else return null
+            answer: i64 = NumberMaps::found(&account.answers, key.number.i64(), -1)
+            return null if answer < 0
+            answer.usize()
+
+        def counted(wanted: view[bool]) -> usize:
+            (count + (1 if new else 0) for new in wanted with count: usize = 0)

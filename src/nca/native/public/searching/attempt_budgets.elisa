@@ -1,0 +1,130 @@
+"""
+One budget shared among attempts that can each go on where they stopped (THEORY §49.2 and §49.3, §50.10).
+
+By doubling, each round doubles what every attempt still running may have spent in all, so that cheap attempts finish
+before costly ones get more (NCA.capped_work_monotone, NCA.doubling_rounds). By equal shares, what a call allows is
+divided among the attempts still running, and what one leaves passes to those after it. An attempt that stops below its
+limit has failed for a reason that more budget cannot mend, and is asked no more.
+
+    shared: mutable SharedBudget = try SharedBudgets::opened(attempts.count, 1000, true)
+    while SharedBudgets::next(&shared) is turn |shared|:
+        used, finished = attempts[turn.attempt].go_on(turn.limit)
+        try SharedBudgets::report(&shared, used, finished)
+"""
+include "std:collections.elisa"
+include "std:ordering.elisa"
+include "../internal/searching/sums.elisa"
+
+extern sqrt(value: f64) -> f64
+
+error AttemptError:
+    # More than can be shared, or there is nothing to divide by.
+    Malformed
+    # An attempt reports less than it had spent, more than it was allowed, or without being asked.
+    Unlikely
+
+# The attempt that may go on, and what it may have spent in all when it stops.
+struct AttemptTurn:
+    attempt: usize
+    limit: usize
+
+struct SharedBudget:
+    memory: owned region
+    # Whether rounds double what an attempt may have spent, and what that is in this round.
+    doubling: bool
+    cap: mutable usize
+    budget: mutable usize
+    total: mutable usize
+    spent: mutable darray[usize] @memory
+    # The attempts that may go on, those of this round and the next of them to be asked.
+    running: mutable darray[usize] @memory
+    round: mutable darray[usize] @memory
+    place: mutable usize
+    turn: mutable AttemptTurn?
+
+module SharedBudgets:
+    private:
+        const Most: usize = 4611686018427387904
+
+        # What the attempt at the round's next place may have spent in all.
+        def allowed(shared: SharedBudget&, attempt: usize) -> usize can[Abort.Panic]:
+            limit: usize =
+                left: usize = shared.budget - shared.total
+                waiting: usize = shared.round.count - shared.place
+                shared.spent[attempt] + (left if shared.doubling else (left + waiting - 1) / waiting)
+            min(shared.cap, limit) if shared.doubling else limit
+
+        # Starts a round with all that may go on. False where the budget is spent or nothing may.
+        def begun(shared: mutable SharedBudget&) -> bool can[Memory.Allocate, Abort.Panic]:
+            return false if shared.running.count == 0 or shared.total >= shared.budget
+            shared.cap <- (1 if shared.cap == 0 else min(Most, 2 * shared.cap))
+            shared.round.resize(0)
+            shared.round.extend(shared.running[:])
+            shared.place <- 0
+            true
+
+        def stop(shared: mutable SharedBudget&, attempt: usize) -> void can[Memory.Allocate, Abort.Panic]:
+            kept: usize =
+                for place in 0..<shared.running.count |shared, kept: usize = 0| -> kept:
+                    if shared.running[place] != attempt:
+                        shared.running[kept] <- shared.running[place]
+                        kept <- kept + 1
+            shared.running.resize(kept)
+
+        def end_round(shared: mutable SharedBudget&) -> void can[Memory.Allocate, Abort.Panic]:
+            shared.round.resize(0)
+            shared.place <- 0
+            shared.turn <- null
+
+    public:
+        def opened(attempts: usize, budget: usize, doubling: bool) -> SharedBudget error[AttemptError] can[Memory.Allocate, Abort.Panic]:
+            raise AttemptError.Malformed if budget > Most
+            region memory(1024)
+            SharedBudget{
+                memory: move memory, doubling: doubling, cap: 0, budget: budget, total: 0, spent: [0 for _ in 0..<attempts],
+                running: [attempt for attempt in 0..<attempts], round: [], place: 0, turn: null
+            }
+
+        # Lets the attempts spend up to a new budget in all, counting what they have spent.
+        def allow(shared: mutable SharedBudget&, budget: usize) -> void error[AttemptError] can[Abort.Panic, Memory.Allocate]:
+            raise AttemptError.Malformed if budget > Most
+            shared.budget <- budget
+            end_round(shared)
+
+        # The next attempt to go on, or null where the budget is spent or none may.
+        def next(shared: mutable SharedBudget&) -> AttemptTurn? can[Memory.Allocate, Abort.Panic]:
+            shared.turn <- null
+            while shared.place < shared.round.count or begun(shared) |shared| -> null:
+                attempt: usize = shared.round[shared.place]
+                limit: usize = allowed(shared, attempt)
+                shared.place <- shared.place + 1
+                if limit > shared.spent[attempt]:
+                    shared.turn <- AttemptTurn{attempt: attempt, limit: limit}
+                    return AttemptTurn{attempt: attempt, limit: limit}
+
+        # Keeps what the attempt asked has spent in all, and whether it has reached its goal. By equal shares the first that
+        # has ends a call, and may be asked again in the next.
+        def report(shared: mutable SharedBudget&, used: usize, finished: bool) -> void error[AttemptError] can[Memory.Allocate, Abort.Panic]:
+            _ = |shared|
+                turn: AttemptTurn = get shared.turn else raise AttemptError.Unlikely
+                raise AttemptError.Unlikely if used < shared.spent[turn.attempt] or used > turn.limit
+                shared.total <- shared.total + used - shared.spent[turn.attempt]
+                shared.spent[turn.attempt] <- used
+                stop(shared, turn.attempt) if finished and shared.doubling or not finished and used < turn.limit
+            if finished and not shared.doubling:
+                shared.budget <- shared.total
+                end_round(shared)
+            shared.turn <- null
+
+        def total(shared: SharedBudget&) -> usize:
+            shared.total
+
+        def spent(shared: SharedBudget&, attempt: usize) -> usize can[Abort.Panic]:
+            shared.spent[attempt]
+
+        # A budget divided in proportion to the roots of how many goals each has, each share at least one.
+        def by_roots(goals: view[usize], budget: usize) -> darray[usize] error[AttemptError] can[Memory.Allocate, Abort.Panic]:
+            raise AttemptError.Malformed if budget == 0 or goals.len == 0 or any count in goals where count == 0
+            roots: darray[f64] = [sqrt(count.f64()) for count in goals]
+            total: f64 = Sums::compensated(roots[:])
+            [max(1, (budget.f64() * root / total).usize()) for root in roots]

@@ -1,0 +1,242 @@
+"""
+Finds bridges, heads, companions and features among experts of its own, and grows a tree that asks for features on the way,
+without Python in the process. The exit code names the first thing that is not as it should be.
+"""
+include "learned/bridging.elisa"
+include "learned/heads.elisa"
+include "learned/companions.elisa"
+include "learned/feature_composing.elisa"
+include "learned/fitting.elisa"
+
+# The ways between two experts that were fitted, and the routes that were taken up as a bridge and a consumer each.
+struct Workshop:
+    fitted: mutable darray[usize]
+    routes: mutable darray[usize]
+    # How many bridges may be fitted before the program gives up.
+    most: usize
+
+handler static Builders(shop: mutable Workshop&) for BridgeBuilder:
+    def fit(source: usize, teacher: usize, way: usize) -> usize error[BridgeError]:
+        raise BridgeError.Stopped if shop.fitted.count == shop.most
+        shop.fitted.push(100 * source + 10 * teacher + way)
+        shop.fitted.count - 1
+    def complete(bridge: usize, consumer: usize) -> void error[BridgeError]:
+        shop.routes.push(10 * bridge + consumer)
+
+# Feature `f` tells the cases apart by their bits below `f + 1`, and head `h` is right on every case that it tells apart but on
+# the first `h`. A feature is refined into the next one.
+handler static BitHeads(cases: usize, right_from: usize, asked: mutable darray[usize]&) for HeadFitter:
+    def fit(feature: usize, most: usize) -> usize error[HeadError]:
+        asked.push(feature)
+        2
+    def right(head: usize, case: usize) -> bool error[HeadError]:
+        case < (cases if asked[asked.count - 1] >= right_from else cases / 2) - head
+    def cost(head: usize) -> f64 error[HeadError]:
+        1.0 - head.f64()
+    def refine(feature: usize, head: usize?, most: usize) -> usize error[HeadError]:
+        raise HeadError.Stopped if head is null
+        asked.push(1000 + (get head else 0))
+        1
+
+# A companion says one bit of a case.
+handler static Bits(asked: mutable usize&) for CompanionObserver:
+    def observe(companion: usize, said: mutable view[ValueKey]) -> void error[CompanionError]:
+        asked <- asked + 1
+        said[:] <- [ValueKey{number: 7 + ((case >> companion) & 1)} for case in 0..<said.len]
+
+# Expert `e` says bit `e` of a case. For some cases the first is thought of that tells them apart.
+handler static Thinker(bits: usize, thought: mutable usize&, patience: usize) for FeatureProposer:
+    def said(feature: ExpertNumber, case: usize) -> ValueKey error[LearningError]:
+        ValueKey{number: 50 + ((case >> feature.number.usize()) & 1)}
+    def cost(feature: ExpertNumber) -> f64 error[LearningError]:
+        1.0
+    def propose(cases: view[usize], features: mutable darray[ExpertNumber]&) -> void error[LearningError]:
+        raise LearningError.Codes if thought == patience
+        thought <- thought + 1
+        features.extend([ExpertNumber{number: bit.i64()} for bit in 0..<bits if tells_apart(cases, bit) and not any earlier in 0..<bit where tells_apart(cases, earlier)])
+
+def tells_apart(cases: view[usize], bit: usize) -> bool can[Abort.Panic]:
+    any case in cases where ((case ^ cases[0]) >> bit) & 1 == 1
+
+# Codes have keys from 1000 on.
+handler static Codes() for LearnedHost:
+    def run(expert: ExpertNumber, cases: CaseTable, answers: mutable view[ValueNumber], asks: mutable view[bool]) -> i64:
+        0
+    def key(value: ValueNumber) -> ValueKey?:
+        ValueKey{number: value.number.usize()}
+    def labelled(key: ValueKey) -> ValueNumber?:
+        null
+    def read(value: ValueNumber, numbers: mutable darray[f64]&) -> usize?:
+        null
+    def number(made: f64) -> ValueNumber?:
+        null
+    def vector(made: view[f64]) -> ValueNumber?:
+        null
+    def code(made: usize) -> ValueNumber?:
+        ValueNumber{number: (1000 + made).i64()}
+    def pair(left: ValueNumber, right: ValueNumber) -> ValueNumber?:
+        null
+
+module Finders:
+    private:
+        def keys_of(numbers: view[int]) -> darray[ValueKey] can[Memory.Allocate]:
+            [ValueKey{number: number.usize()} for number in numbers]
+
+        def same(left: view[usize], right: view[int]) -> bool can[Abort.Panic]:
+            left.len == right.len and not any place in 0..<left.len where left[place] != right[place].usize()
+
+        def bridged(shop: mutable Workshop&, most: usize, shared: bool) -> usize? can[Memory.Allocate, Abort.Panic]:
+            sources: bool[3] = [true, false, true]
+            said: usize?[3] = [1, null, 2]
+            taken: usize?[4] = [2, 1, 1, null]
+            can BridgeBuilder with Builders(shop):
+                catch Bridging::routes(BridgeOffer{sources: sources[:], said: said[:], taken: taken[:]}, BridgeRule{ways: 2, most: most, shared: shared}):
+                    routes: return routes
+                    error reason: return 1000 if reason == BridgeError.Stopped else null
+
+        def composed(rules: view[FeatureRule], seeds: view[int], targets: view[int], limits: ComposingLimits) -> darray[ComposedFeature] error[ComposingError] can[Memory.Allocate, Abort.Panic]:
+            given: darray[usize] = [seed.usize() for seed in seeds]
+            wanted: darray[usize] = [target.usize() for target in targets]
+            try FeatureComposing::composed_by(rules, given[:], wanted[:], limits)
+
+        def headed(asked: mutable darray[usize]&, right_from: usize, refinements: usize) -> usize can[Memory.Allocate, Abort.Panic]:
+            can HeadFitter with BitHeads(8, right_from, asked):
+                return get HeadSearch::searched(HeadRule{features: 1, most_features: 5, most_heads: 2, most_refinements: refinements, cases: 8}) else 0
+
+        def accompanied(asked: mutable usize&, labels: view[ValueKey], early: bool) -> darray[darray[usize]]? can[Memory.Allocate, Abort.Panic]:
+            said: darray[ValueKey] = [ValueKey{number: case & 1} for case in 0..<labels.len]
+            can CompanionObserver with Bits(asked):
+                catch Companions::refined(said[:], labels, CompanionRule{companions: 4, together: 2, tried: 100, wanted: 2, early: early}):
+                    sets: return sets
+                    error _: return null
+
+        def grown(thought: mutable usize&, labels: view[ValueKey], patience: usize) -> Learned error[LearningError] can[Memory.Allocate, Abort.Panic]:
+            none: darray[ExpertNumber] = []
+            can FeatureProposer with Thinker(3, thought, patience):
+                return try LearnedFitting::grown(labels, none[:], TreeGrowth{nodes: 64})
+
+        # Where a case comes to in a tree whose features say its bits.
+        def answered(features: view[ExpertNumber], nodes: view[DecisionNode], case: usize) -> usize can[Abort.Panic]:
+            for _ in nodes |node: usize = 0, answer: usize = 0| -> answer:
+                match nodes[node]:
+                    DecisionNode.Gives(given):
+                        answer <- label_of(given)
+                        break
+                    DecisionNode.Asks(feature, _, children):
+                        said: usize = 50 + ((case >> features[feature].number.usize()) & 1)
+                        node <- (child.target if child.key.number == said else found for child in children with found: usize = 0)
+
+        def label_of(answer: NodeAnswer) -> usize:
+            match answer:
+                NodeAnswer.Label(label): label.number
+                NodeAnswer.Code(_): 9999
+
+        def merged(said: view[ValueKey], labels: view[ValueKey]) -> LearnedCode error[LearningError] can[Memory.Allocate, Abort.Panic]:
+            can LearnedHost with Codes():
+                return try LearnedFitting::merged(said, labels)
+
+        # What a table says of a key that it does not have, and then its entries, a key and what it leads to each.
+        def entries(work: LearnedWork) -> darray[usize] can[Memory.Allocate]:
+            match work:
+                LearnedWork.Table(labels, otherwise):
+                    for entry in labels |numbers: darray[usize] = [otherwise.number]| -> numbers:
+                        numbers.extend([entry.key.number, entry.target.number])
+                _: []
+
+        def parities(cases: usize) -> darray[ValueKey] can[Memory.Allocate]:
+            [ValueKey{number: 10 + ((case ^ (case >> 1) ^ (case >> 2)) & 1)} for case in 0..<cases]
+
+        # Whether a feature is applied to what comes before it, and seeds stand first.
+        def follows(origin: FeatureOrigin, place: usize) -> bool:
+            match origin:
+                FeatureOrigin.Seed(number): number == place and place < 2
+                FeatureOrigin.Applied(rule, parts): place >= 2 and rule == (0 if place < 6 else 1) and not any part in parts where part >= place
+
+    public:
+        # Routes of one pair and way share a bridge, or each has its own.
+        def bridges(shared: bool) -> bool can[Memory.Allocate, Abort.Panic]:
+            shop: mutable Workshop = Workshop{fitted: [], routes: [], most: 9}
+            routes: usize = get bridged(&shop, 5, shared) else 0
+            if shared:
+                routes == 5 and same(shop.fitted[:], [0, 1, 20][:]) and same(shop.routes[:], [1, 2, 11, 12, 20][:])
+            else:
+                routes == 5 and same(shop.fitted[:], [0, 0, 1, 1, 20][:]) and same(shop.routes[:], [1, 12, 21, 32, 40][:])
+
+        # What was completed before the program gave up stays.
+        def given_up() -> bool can[Memory.Allocate, Abort.Panic]:
+            shop: mutable Workshop = Workshop{fitted: [], routes: [], most: 2}
+            routes: usize = get bridged(&shop, 5, true) else 0
+            routes == 1000 and shop.routes.count == 4
+
+        # A feature is refined from its best head as long as no head is right on every case.
+        def heads(refinements: usize) -> bool can[Memory.Allocate, Abort.Panic]:
+            asked: mutable darray[usize] = []
+            features: usize = headed(&asked, 2, refinements)
+            if refinements > 1:
+                features == 3 and same(asked[:], [0, 1000, 1, 1000, 2][:])
+            else:
+                features == 2 and same(asked[:], [0, 1000, 1][:])
+
+        # Of the bits the third and the first make the label, and the feature says the first.
+        def companions(early: bool) -> bool can[Memory.Allocate, Abort.Panic]:
+            asked: mutable usize = 0
+            sets: darray[darray[usize]] =
+                labels: darray[ValueKey] = [ValueKey{number: 90 + ((case & 1) ^ ((case >> 2) & 1))} for case in 0..<16]
+                get accompanied(&asked, labels[:], early) else return false
+            asked == 4 and sets.count == 2 and same(sets[0][:], [2][:]) and same(sets[1][:], [0, 2][:])
+
+        # A feature that tells all apart needs no companion, and none is observed.
+        def alone() -> bool can[Memory.Allocate, Abort.Panic]:
+            asked: mutable usize = 0
+            sets: darray[darray[usize]] =
+                labels: darray[ValueKey] = [ValueKey{number: case & 1} for case in 0..<16]
+                get accompanied(&asked, labels[:], true) else return false
+            asked == 0 and sets.count == 0
+
+        # Two seeds, the four pairs of them, and one more for each pair, which `most` or a type that is wanted cuts short.
+        def features(most: usize, aimed: bool) -> bool can[Memory.Allocate, Abort.Panic]:
+            rules: darray[FeatureRule] = [FeatureRule{inputs: [0, 0], output: 1}, FeatureRule{inputs: [1], output: 2}, FeatureRule{inputs: [], output: 0}]
+            limits: ComposingLimits = ComposingLimits{depth: 2, features: most}
+            catch composed(rules[:], [0, 0][:], ([1][:] if aimed else [][:]), limits):
+                made: made.count == min(most, 6 if aimed else 10) and not any place in 0..<made.count where made[place].given != (0 if place < 2 else 1 if place < 6 else 2) or not follows(made[place].origin, place)
+                error _: false
+
+        def unscored() -> bool can[Memory.Allocate, Abort.Panic]:
+            rules: darray[FeatureRule] = [FeatureRule{inputs: [0], output: 1, score: 1.0 / 0.0}]
+            catch composed(rules[:], [0][:], [][:], ComposingLimits{depth: 1, features: 9, scored: true}):
+                _: false
+                error reason: reason == ComposingError.Unscored
+
+        # A tree that begins without a feature is given one at each node that it splits: one, two and four of them.
+        def trees() -> bool can[Memory.Allocate, Abort.Panic]:
+            labels: darray[ValueKey] = parities(8)
+            thought: mutable usize = 0
+            catch grown(&thought, labels[:], 99):
+                made:
+                    match made:
+                        Learned.Tree(asked, nodes): asked.count == 7 and thought == 7 and not any case in 0..<8 where answered(asked[:], nodes[:], case) != labels[case].number
+                        _: false
+                error _: false
+
+        # The program's own reason comes through.
+        def tired() -> bool can[Memory.Allocate, Abort.Panic]:
+            labels: darray[ValueKey] = parities(8)
+            thought: mutable usize = 0
+            catch grown(&thought, labels[:], 1):
+                _: false
+                error reason: reason == LearningError.Codes
+
+        def codes() -> bool can[Memory.Allocate, Abort.Panic]:
+            said: darray[ValueKey] = keys_of([5, 6, 7, 8, 5, 7][:])
+            labels: darray[ValueKey] = keys_of([30, 31, 30, 32, 30, 31][:])
+            catch merged(said[:], labels[:]):
+                made: same(entries(made.code)[:], [1000, 5, 1000, 6, 1001, 7, 1000, 8, 1002][:]) and same(entries(made.head)[:], [30, 1000, 30, 1001, 31, 1002, 32][:])
+                error _: false
+
+def main() -> i32:
+    checks: darray[bool] = [
+        Finders::bridges(true), Finders::bridges(false), Finders::given_up(), Finders::heads(9), Finders::heads(1), Finders::companions(false),
+        Finders::companions(true), Finders::alone(), Finders::features(100, false), Finders::features(5, false), Finders::features(100, true),
+        Finders::unscored(), Finders::trees(), Finders::tired(), Finders::codes()
+    ]
+    (place.i32() + 1 if found == 0 and not right else found for place, right in checks.enumerate() with found: i32 = 0)

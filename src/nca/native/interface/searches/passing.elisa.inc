@@ -33,54 +33,58 @@ module PassingInterface:
         const Malformed: i32 = 200
         const Stopped: i32 = 202
 
-        handler static CalledAhead(entry: void&, context: uintptr) for AheadCaller:
-            def ruled_out(level: i64, action: i64) -> i64:
-                entry.call_as[fn(uintptr, i64, i64, i64) -> i64](context, 0, level, action) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+        def counted(answer: i64) -> usize error[AheadError]:
+            raise AheadError.Stopped if answer < 0
+            answer.usize()
 
-            def follow(level: i64, action: i64) -> i64:
-                entry.call_as[fn(uintptr, i64, i64, i64) -> i64](context, 1, level, action) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+        def went_on(answer: i64) -> void error[PassingError]:
+            raise PassingError.Stopped if answer < 0
 
-            def options(level: i64) -> i64:
-                entry.call_as[fn(uintptr, i64, i64, i64) -> i64](context, 2, level, 0) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+        handler static CalledAhead(entry: void&, context: uintptr) for SituationsAhead:
+            def ruled_out(level: usize, action: usize) -> bool error[AheadError]:
+                (try counted(entry.call_as[fn(uintptr, i64, i64, i64) -> i64](context, 0, level.i64(), action.i64()) can[Unsafe.PointerCast, Unsafe.PointerArithmetic])) != 0
 
-        # Reads what a caller says of a run.
-        def read_run(run: mutable PlayedRun&, answer: i64) -> i64:
-            return -1 if answer < -9223372036854775807
-            run.paid <- answer >= 0
-            run.lessons <- answer if answer >= 0 else -1 - answer
-            0
+            def follow(level: usize, action: usize) -> bool error[AheadError]:
+                (try counted(entry.call_as[fn(uintptr, i64, i64, i64) -> i64](context, 1, level.i64(), action.i64()) can[Unsafe.PointerCast, Unsafe.PointerArithmetic])) != 0
 
-        handler static CalledLessons(entry: void&, context: uintptr) for LessonCaller:
-            def play(run: mutable PlayedRun&) -> i64:
-                read_run(run, (entry.call_as[fn(uintptr, i64, i64) -> i64](context, 0, 0) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]))
+            def options(level: usize) -> usize error[AheadError]:
+                try counted(entry.call_as[fn(uintptr, i64, i64, i64) -> i64](context, 2, level.i64(), 0) can[Unsafe.PointerCast, Unsafe.PointerArithmetic])
 
-            def keep(lesson: i64) -> i64:
-                entry.call_as[fn(uintptr, i64, i64) -> i64](context, 1, lesson) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+        # What a caller says of a run.
+        def read_run(answer: i64) -> PlayedRun error[PassingError]:
+            raise PassingError.Stopped if answer < -9223372036854775807
+            PlayedRun{lessons: (answer if answer >= 0 else -1 - answer).usize(), paid: answer >= 0}
 
-            def ended() -> i64:
-                entry.call_as[fn(uintptr, i64, i64) -> i64](context, 2, 0) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+        handler static CalledLessons(entry: void&, context: uintptr) for LessonRuns:
+            def play() -> PlayedRun error[PassingError]:
+                try read_run(entry.call_as[fn(uintptr, i64, i64) -> i64](context, 0, 0) can[Unsafe.PointerCast, Unsafe.PointerArithmetic])
 
-        def written(values: view[i64], output: mutable view[i64]) -> i32 can[Abort.Panic]:
-            output[0:values.len] <- values
-            Success
+            def keep(lesson: usize) -> void error[PassingError]:
+                try went_on(entry.call_as[fn(uintptr, i64, i64) -> i64](context, 1, lesson.i64()) can[Unsafe.PointerCast, Unsafe.PointerArithmetic])
+
+            def ended() -> void error[PassingError]:
+                try went_on(entry.call_as[fn(uintptr, i64, i64) -> i64](context, 2, 0) can[Unsafe.PointerCast, Unsafe.PointerArithmetic])
 
     public:
         def furthest(count: i64, depth: i64, ask: uintptr, context: uintptr, actions: mutable view[i64], found: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if ask == 0 or found.len != 1 or count < 0 or count.usize() > actions.len
-            can AheadCaller with CalledAhead((ask.cast[void&] can Unsafe.PointerCast), context):
-                catch LookingAhead::furthest(count, depth):
+            can SituationsAhead with CalledAhead((ask.cast[void&] can Unsafe.PointerCast), context):
+                catch LookingAhead::furthest(count.usize(), max(depth, 0).usize()):
                     kept:
                         found[0] <- kept.count.i64()
-                        written(kept[:], actions)
+                        actions[0:kept.count] <- [action.i64() for action in kept]
+                        Success
                     error _: Stopped
 
         def teach(count: i64, limit: i64, ask: uintptr, context: uintptr, counts: mutable view[i64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
             return Shape if ask == 0 or counts.len != 4
-            can LessonCaller with CalledLessons((ask.cast[void&] can Unsafe.PointerCast), context):
-                catch Passing::taught(count, limit):
+            return Malformed if count < 1 or limit < 1
+            can LessonRuns with CalledLessons((ask.cast[void&] can Unsafe.PointerCast), context):
+                catch Passing::taught(count.usize(), limit.usize()):
                     told:
-                        row: i64[4] = [told.played, told.paid, told.kept, told.dropped]
-                        written(row[:], counts)
+                        row: i64[4] = [told.played.i64(), told.paid.i64(), told.kept.i64(), told.dropped.i64()]
+                        counts[:] <- row[:]
+                        Success
                     error reason: Malformed if reason == PassingError.Malformed else Stopped
 
 export fn elisa_agent_ahead_furthest(count: i64, depth: i64, ask: uintptr, context: uintptr, actions: mutable view[i64], found: mutable view[i64]) -> i32 = PassingInterface::furthest

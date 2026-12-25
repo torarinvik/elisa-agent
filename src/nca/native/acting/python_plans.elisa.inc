@@ -47,15 +47,15 @@ module Foresight:
                 NumberMaps::put(&places, node, back.i64() - 1)
 
         # Writes for each outcome its chance and the belief that it leaves, and gives the reward to expect.
-        def outcomes(asked: BranchObjects, belief: ReadBelief&, act: i64, into: py::Object) -> f64 error[ShowingError] can[ShowingCaller, Memory.Allocate, Abort.Panic]:
+        def outcomes(asked: BranchObjects, belief: ReadBelief&, act: i64, into: py::Object) -> f64 error[BranchingError] can[BranchingWorld, Memory.Allocate, Abort.Panic]:
             moves: mutable ShownMoves = ShownBeliefs::moves()
             split: mutable SplitBelief = ShownBeliefs::split()
             try ShownBeliefs::split_by(&split, &moves, belief.places[:], belief.weights[:], act)
             catch write_parts(asked, &split, &moves, into):
                 _: split.reward
-                error _: raise ShowingError.Stopped
+                error _: raise BranchingError.Stopped
 
-        def left(asked: BranchObjects, belief: ReadBelief&, act: i64, outcome: i64, into: py::Object) -> void error[ShowingError] can[ShowingCaller, Memory.Allocate, Abort.Panic]:
+        def left(asked: BranchObjects, belief: ReadBelief&, act: i64, outcome: i64, into: py::Object) -> void error[BranchingError] can[BranchingWorld, Memory.Allocate, Abort.Panic]:
             held: mutable HeldBelief = ShownBeliefs::held()
             _ = |held|
                 moves: mutable ShownMoves = ShownBeliefs::moves()
@@ -63,7 +63,7 @@ module Foresight:
                 try ShownBeliefs::narrow(&held, &split, &moves, belief.places[:], belief.weights[:], act, outcome)
             catch BranchLabels::write(asked, held.places[:], held.weights[:], into):
                 _: return
-                error _: raise ShowingError.Stopped
+                error _: raise BranchingError.Stopped
 
     private:
         def write_parts(asked: BranchObjects, split: SplitBelief&, moves: ShownMoves&, into: py::Object) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
@@ -78,15 +78,15 @@ module Foresight:
                     Py_DecRef(part)
                 raise NumberingError.Raised if PyDict_SetItem(into, (try BranchLabels::outcome(asked, split.groups[group].outcome)), part) != 0
 
-def objects(asked: py::Object) -> BranchObjects error[ShowingError]:
+def objects(asked: py::Object) -> BranchObjects error[BranchingError]:
     catch BranchLabels::of(asked):
         found: found
-        error _: raise ShowingError.Stopped
+        error _: raise BranchingError.Stopped
 
-def read(asked: BranchObjects, belief: py::Object) -> ReadBelief error[ShowingError] can[Memory.Allocate, Abort.Panic]:
+def read(asked: BranchObjects, belief: py::Object) -> ReadBelief error[BranchingError] can[Memory.Allocate, Abort.Panic]:
     catch BranchLabels::read(asked, belief):
         found: found
-        error _: raise ShowingError.Stopped
+        error _: raise BranchingError.Stopped
 
 def numbers(asked: BranchObjects, act: py::Object, outcome: py::Object) -> (act: i64, outcome: i64) error[NumberingError]:
     (try BranchLabels::action_number(asked, act), try BranchLabels::outcome_number(asked, outcome))

@@ -36,26 +36,44 @@ module BranchInterface:
         const Shape: i32 = 20
         const Small: i32 = 87
 
-        handler static CalledPlaces(caller: ElisaAgentBranchCaller) for ShowingCaller:
-            def moved(place: i64, act: i64, leads: mutable view[i64], paid: mutable view[f64]) -> bool:
-                entry: void& = caller.moved.cast[void&] can Unsafe.PointerCast
-                entry.call_as[fn(uintptr, i64, i64, mutable i64&, mutable f64&) -> i32](caller.context, place, act, &leads[0], &paid[0]) == 0 can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+        handler static CalledMoves(caller: ElisaAgentBranchCaller) for BranchingWorld:
+            def moved(place: usize, action: usize) -> ShownMove error[BranchingError]:
+                leads: mutable i64[2] = [-1, -1]
+                paid: mutable f64[1] = [0.0]
+                _ = |leads, paid|
+                    entry: void& = caller.moved.cast[void&] can Unsafe.PointerCast
+                    raise BranchingError.Stopped if entry.call_as[fn(uintptr, i64, i64, mutable i64&, mutable f64&) -> i32](caller.context, place.i64(), action.i64(), &leads[0], &paid[0]) != 0 can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+                raise BranchingError.Malformed if leads[0] < 0 or leads[1] < 0
+                ShownMove{leads: leads[0].usize(), outcome: leads[1].usize(), paid: paid[0]}
 
-            def horizon(places: view[i64], weights: view[f64], said: mutable view[f64]) -> bool:
-                entry: void& = caller.belief.cast[void&] can Unsafe.PointerCast
-                nothing: i64 = 0
-                no_weight: f64 = 0.0
-                entry.call_as[fn(uintptr, i64&, usize, f64&, usize, mutable f64&) -> i32](caller.context, (&places[0] if places.len > 0 else &nothing), places.len, (&weights[0] if weights.len > 0 else &no_weight), weights.len, &said[0]) == 0 can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+        handler static CalledHorizon(caller: ElisaAgentBranchCaller) for BranchingHorizon:
+            def worth(places: view[usize], weights: view[f64]) -> f64 error[BranchingError]:
+                said: mutable f64[1] = [0.0]
+                _ = |said|
+                    entry: void& = caller.belief.cast[void&] can Unsafe.PointerCast
+                    nothing: usize = 0
+                    no_weight: f64 = 0.0
+                    raise BranchingError.Stopped if entry.call_as[fn(uintptr, usize&, usize, f64&, usize, mutable f64&) -> i32](caller.context, (&places[0] if places.len > 0 else &nothing), places.len, (&weights[0] if weights.len > 0 else &no_weight), weights.len, &said[0]) != 0 can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+                said[0]
 
-            def followed(places: view[i64], weights: view[f64]) -> i64:
-                entry: void& = caller.belief.cast[void&] can Unsafe.PointerCast
-                entry.call_as[fn(uintptr, i64&, usize, f64&, usize) -> i64](caller.context, &places[0], places.len, &weights[0], weights.len) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+        handler static CalledPolicy(caller: ElisaAgentBranchCaller) for BranchingPolicy:
+            def action(places: view[usize], weights: view[f64]) -> usize error[BranchingError]:
+                act: i64 =
+                    entry: void& = caller.belief.cast[void&] can Unsafe.PointerCast
+                    entry.call_as[fn(uintptr, usize&, usize, f64&, usize) -> i64](caller.context, &places[0], places.len, &weights[0], weights.len) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+                raise BranchingError.Stopped if act < 0
+                act.usize()
 
-        def status(reason: ShowingError) -> i32:
+        # The places of a belief, or null where a number is below 0.
+        def places_of(numbers: view[i64]) -> darray[usize]? can[Memory.Allocate]:
+            return null if any number in numbers where number < 0
+            [number.usize() for number in numbers]
+
+        def status(reason: BranchingError) -> i32:
             match reason:
-                ShowingError.Malformed: 280
-                ShowingError.Stopped: 281
-                ShowingError.Exhausted: 91
+                BranchingError.Malformed: 280
+                BranchingError.Stopped: 281
+                BranchingError.Exhausted: 91
 
         def read_node(branches: Branches&, node: i64, act: mutable view[i64], worth: mutable view[f64], outcomes: mutable view[i64], chances: mutable view[f64], nodes: mutable view[i64], count: mutable view[usize]) -> i32 can[Abort.Panic]:
             return Shape if node < 0 or node >= branches.nodes.best.count.i64() or branches.nodes.best[node] == BranchPlans::Open
@@ -84,10 +102,12 @@ module BranchInterface:
 
         def plan(handle: uintptr, caller: ElisaAgentBranchCaller&, places: view[i64], weights: view[f64], depth: i64, node: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if handle == 0 or node.len != 1 or not complete(caller)
-            can ShowingCaller with CalledPlaces(caller[0]):
-                node[0] <- catch BranchPlans::planned(Handles::at[Branches](handle), places, weights, depth):
-                    found: found
-                    error reason: return status(reason)
+            weighed: darray[usize] = get places_of(places) else return status(BranchingError.Malformed)
+            can BranchingWorld with CalledMoves(caller[0]):
+                can BranchingHorizon with CalledHorizon(caller[0]):
+                    node[0] <- catch BranchPlans::planned(Handles::at[Branches](handle), weighed[:], weights, depth):
+                        found: found
+                        error reason: return status(reason)
             Success
 
         def read(handle: uintptr, node: i64, act: mutable view[i64], worth: mutable view[f64], outcomes: mutable view[i64], chances: mutable view[f64], nodes: mutable view[i64], count: mutable view[usize]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
@@ -96,10 +116,12 @@ module BranchInterface:
 
         def policy_worth(caller: ElisaAgentBranchCaller&, places: view[i64], weights: view[f64], steps: i64, discount: f64, worth: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic]:
             return Shape if worth.len != 1 or not complete(caller)
-            can ShowingCaller with CalledPlaces(caller[0]):
-                worth[0] <- catch BranchPlans::followed(places, weights, steps, discount):
-                    found: found
-                    error reason: return status(reason)
+            weighed: darray[usize] = get places_of(places) else return status(BranchingError.Malformed)
+            can BranchingWorld with CalledMoves(caller[0]):
+                can BranchingPolicy with CalledPolicy(caller[0]):
+                    worth[0] <- catch BranchPlans::followed(weighed[:], weights, steps, discount):
+                        found: found
+                        error reason: return status(reason)
             Success
 
 export fn elisa_agent_branches_open(actions: i64, budget: i64, discount: f64, branches: mutable view[uintptr]) -> i32 = BranchInterface::open

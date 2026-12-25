@@ -1,0 +1,9 @@
+"""
+Not an interface: programs neither include this file nor name anything it brings, which changes without notice.
+
+A learner that keeps its cases, versions and routes.
+"""
+include "../experts.elisa"
+include "../../../retention/learner_cases.elisa.inc"
+include "../../../retention/learner_routes.elisa.inc"
+include "../../../retention/learner_image.elisa.inc"

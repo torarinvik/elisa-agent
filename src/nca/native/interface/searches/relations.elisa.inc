@@ -24,8 +24,9 @@ more. Each `cuts_next` writes a cut, the slots of each line and then those befor
 none left. `cut` has room for `slots` numbers.
 """
 include "../handles.elisa.inc"
-include "../../relations/cutting.elisa.inc"
-include "../../relations/continuing.elisa.inc"
+include "../../public/relations/slot_cuts.elisa"
+include "../../public/relations/line_continuing.elisa"
+include "../../public/relations/name_joining.elisa"
 
 module RelationInterface:
     private:
@@ -35,15 +36,25 @@ module RelationInterface:
         const Malformed: i32 = 200
         const Stopped: i32 = 202
 
-        handler static CalledLines(entry: void&, context: uintptr) for LineCaller:
-            def step(way: i64, first: i64, second: i64, place: i64) -> i64:
-                entry.call_as[fn(uintptr, i64, i64, i64, i64, i64) -> i64](context, 0, way, first, second, place) can[Unsafe.PointerCast]
+        def asked(entry: void&, context: uintptr, what: i64, way: i64, first: i64, second: i64, place: i64) -> i64 can[Unsafe.PointerCast]:
+            entry.call_as[fn(uintptr, i64, i64, i64, i64, i64) -> i64](context, what, way, first, second, place)
 
-            def lead(way: i64, last: i64, by: i64, place: i64) -> i64:
-                entry.call_as[fn(uintptr, i64, i64, i64, i64, i64) -> i64](context, 1, way, last, by, place) can[Unsafe.PointerCast]
+        # An answer below the least that there may be ends the search.
+        def answered(answer: i64, least: i64) -> i64 error[RelationError]:
+            raise RelationError.Stopped if answer < least
+            answer
 
-            def alike(first: i64, second: i64) -> i64:
-                entry.call_as[fn(uintptr, i64, i64, i64, i64, i64) -> i64](context, 2, -1, first, second, 0) can[Unsafe.PointerCast]
+        handler static CalledLines(entry: void&, context: uintptr) for LineSteps:
+            def step(way: i64, first: i64, second: i64, place: i64) -> i64? error[RelationError]:
+                step: i64 = try answered((asked(entry, context, 0, way, first, second, place) can[Unsafe.PointerCast]), -1)
+                return null if step < 0
+                step
+
+            def lead(way: i64, last: i64, by: i64, place: i64) -> i64 error[RelationError]:
+                try answered((asked(entry, context, 1, way, last, by, place) can[Unsafe.PointerCast]), 0)
+
+            def alike(first: i64, second: i64) -> bool error[RelationError]:
+                (try answered((asked(entry, context, 2, -1, first, second, 0) can[Unsafe.PointerCast]), 0)) != 0
 
         def status(reason: RelationError) -> i32:
             match reason:
@@ -51,19 +62,18 @@ module RelationInterface:
                 RelationError.Stopped: Stopped
 
         def continued(count: i64, ways: i64, strides: i64, ask: void&, context: uintptr) -> i64 error[RelationError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            can LineCaller with CalledLines(ask, context):
-                return try Continuing::continued(count, ways, strides)
+            can LineSteps with CalledLines(ask, context):
+                return get (try Continuing::continued(count, ways, strides)) else -1
 
-        def write(numbers: view[i64], output: mutable view[i64]) -> void can[Abort.Panic]:
-            output[0:numbers.len] <- numbers
-
-        def write_words(words: NumberRows&, symbols: mutable view[i64], ends: mutable view[i64], sizes: mutable view[i64]) -> i32 can[Abort.Panic]:
-            sizes[0] <- words.values.count.i64()
-            sizes[1] <- words.ends.count.i64()
-            return Small if words.values.count > symbols.len or words.ends.count > ends.len
-            write(words.values[:], symbols)
-            write(words.ends[:], ends)
-            Success
+        def write_words(words: view[darray[i64]], symbols: mutable view[i64], ends: mutable view[i64], sizes: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            joined: darray[i64] = [symbol for word in words for symbol in word]
+            sizes[0] <- joined.count.i64()
+            sizes[1] <- words.len.i64()
+            return Small if joined.count > symbols.len or words.len > ends.len
+            symbols[0:joined.count] <- joined
+            for place, word in words.enumerate() |ends, end: i64 = 0| -> Success:
+                end <- end + word.count.i64()
+                ends[place] <- end
 
     public:
         def continue_line(count: i64, ways: i64, strides: i64, ask: uintptr, context: uintptr, found: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
@@ -77,7 +87,7 @@ module RelationInterface:
         def join(ones: view[i64], twos: view[i64], first: i64, last: i64, most: i64, reach: i64, symbols: mutable view[i64], ends: mutable view[i64], sizes: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
             return Shape if sizes.len != 2
             catch Joining::words(ones, twos, first, last, most, reach):
-                words: write_words(&words, symbols, ends, sizes)
+                words: write_words(words[:], symbols, ends, sizes)
                 error reason: status(reason)
 
         def open_cuts(slots: i64, long: i64, cutting: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:

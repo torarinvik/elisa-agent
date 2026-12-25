@@ -5,29 +5,11 @@ that a key cannot flip to and fro.
 """
 include "std:collections.elisa"
 include "../evidence/dyadics.elisa.inc"
-
-struct PlasticityTerms:
-    open_at: f64
-    close_at: f64
-    initial: f64
-    # How much of the way to surprise x (1 - stability) an observation goes.
-    rate: f64
-
-struct KeyPlasticity:
-    plasticity: f64
-    need: f64
-    open: bool
-    needed: bool
+include "../public/learned/regulation_types.elisa"
 
 struct PlasticityTable:
     terms: PlasticityTerms
     keys: mutable darray[KeyPlasticity]
-
-# What a key calls for.
-const enum KeyCall of u8:
-    Nothing = 0
-    Change = 1
-    Beside = 2
 
 # A key's share of a budget: a whole number and what is left over it.
 struct KeyShare:

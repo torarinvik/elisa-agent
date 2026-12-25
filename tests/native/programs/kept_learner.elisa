@@ -1,0 +1,113 @@
+"""
+Keeps cases, gates a change, screens, consolidates, evicts and resumes a learner whose experts are shared libraries, without Python
+in the process. The arguments are the paths of an expert that answers with an input's first byte, of one that inverts it and abstains
+where the second is 0, and of a fitting library. The exit code names the first thing that is not as it should be.
+"""
+include "learned/kept_learner.elisa"
+
+const Checks: usize = 4
+
+def text_at(argv: mutable void&, place: usize) -> sview can[Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    argv.cast[mutable cstr&&][place].cast[cstr][:]
+
+module LearnerTests:
+    private:
+        def terms() -> LearnerSettings:
+            LearnerSettings{answer_bytes: 4, case_bytes: 60}
+
+        def record(learner: mutable KeptLearner&, route: usize, input: u8[2], label: u8, standing: CaseStanding) -> usize error[LearnerError] can[Memory.Allocate, Abort.Panic]:
+            labels: u8[1] = [label]
+            try KeptLearners::recorded(learner, route, input[:], labels[:], standing)
+
+        # A route with two cases of evidence that its expert has right, one of them with a second byte of 0.
+        def begun(expert: sview) -> KeptLearner error[LearnerError] can[Memory.Allocate, Abort.Panic]:
+            learner: mutable KeptLearner = try KeptLearners::opened(terms())
+            _ = |learner|
+                _ =
+                    version: usize = try KeptLearners::library(&learner, expert)
+                    raise LearnerError.Damaged if (try KeptLearners::routed(&learner, version, null)) != 0
+                last: usize = (try record(&learner, 0, [7, 0], 7, CaseStanding.Passed)) + (try record(&learner, 0, [9, 255], 9, CaseStanding.Passed))
+                raise LearnerError.Damaged if last != 1
+            move learner
+
+        # Whether the first route answers with the first byte.
+        def answers(learner: KeptLearner&, first: u8) -> bool error[LearnerError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Global.Read, Global.Write]:
+            answer: darray[u8] =
+                input: u8[2] = [first, 0]
+                get (try KeptLearners::answered(learner, 0, input[:]) can Global{Read,Write}) else return false
+            answer.count == 1 and answer[0] == first
+
+        def gated(learner: mutable KeptLearner&, version: usize, max_losses: usize) -> GateVerdict error[LearnerError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Global.Read, Global.Write]:
+            changes: VersionChange[1] = [VersionChange{route: 0, version: version}]
+            try KeptLearners::gated(learner, changes[:], max_losses, true) can Global{Read,Write}
+
+        # The one that is always wrong loses both cases, which is refused unless two may be lost.
+        def gates(expert: sview, hesitant: sview) -> bool error[LearnerError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Global.Read, Global.Write]:
+            learner: mutable KeptLearner = try begun(expert)
+            _ =
+                other: usize = try KeptLearners::library(&learner, hesitant)
+                refused: GateVerdict = try gated(&learner, other, 0) can Global{Read,Write}
+                return false if refused.accepted or refused.cases == 0 or not (try answers(&learner, 5) can Global{Read,Write})
+                return false if not (try gated(&learner, other, 2) can Global{Read,Write}).accepted or (try answers(&learner, 5) can Global{Read,Write})
+            state: LearnerRoute = try KeptLearners::state(&learner, 0)
+            state.version == 1 and state.evidence == 2 and state.trusted.losses == 2 and state.current.losses == 2
+
+        # The fitted version answers as the expert does, and a learner resumed from its bytes does too.
+        def consolidates(expert: sview, fitter: sview) -> bool error[LearnerError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Global.Read, Global.Write]:
+            learner: mutable KeptLearner = try begun(expert)
+            _ = |learner|
+                cases: usize[1] = [try record(&learner, 0, [3, 1], 3, CaseStanding.Experience)]
+                library: usize = try KeptLearners::fitter(&learner, fitter)
+                match try KeptLearners::consolidated(&learner, 0, library, cases[:], 0) can Global{Read,Write}:
+                    RouteConsolidation.Installed(version, verdict):
+                        return false if not verdict.accepted or version != (try KeptLearners::state(&learner, 0)).version
+                    _: return false
+            resumed: KeptLearner =
+                image: darray[u8] = KeptLearners::saved(&learner)
+                try KeptLearners::resumed(image[:])
+            (try answers(&learner, 200) can Global{Read,Write}) and (try answers(&resumed, 200) can Global{Read,Write})
+
+        # Eight labels for one input refute every rule that seldom errs. Evidence outlasts an ordinary eviction.
+        def screens(expert: sview) -> bool error[LearnerError] can[Memory.Allocate, Abort.Panic]:
+            learner: mutable KeptLearner = try begun(expert)
+            for label in 0..<8 |learner|:
+                raise LearnerError.Damaged if (try record(&learner, 0, [1, 1], label.u8(), CaseStanding.Experience)) != label + 2
+            _ = |learner|
+                found: RouteScreening = try KeptLearners::screened(&learner, 0, 8, 0.001)
+                return false if not found.refuted or found.pairs < (get found.needed else return false)
+            _ = |learner|
+                all: usize[2] = [0, 1]
+                gone: EvictedCases = try KeptLearners::evicted(&learner, all[0:0], 7, false)
+                kept: EvictedCases = try KeptLearners::evicted(&learner, all[:], null, false)
+                return false if gone.removed != 3 or gone.freed_bytes != 9 or kept.kept != 2 or kept.removed != 0
+            (try KeptLearners::state(&learner, 0)).experience == 5
+
+        def refuses(expert: sview) -> bool can[Memory.Allocate, Abort.Panic]:
+            stranger: bool =
+                learner: mutable KeptLearner = get begun(expert) else return false
+                catch record(&learner, 4, [1, 1], 1, CaseStanding.Experience):
+                    _: false
+                    error reason: reason == LearnerError.Unknown
+            image: u8[3] = [1, 2, 3]
+            catch KeptLearners::resumed(image[:]):
+                _: false
+                error reason: stranger and reason == LearnerError.Damaged
+
+        def outcome(places: view[sview], check: usize) -> bool error[LearnerError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Global.Read, Global.Write]:
+            match check:
+                0: try gates(places[0], places[1]) can Global{Read,Write}
+                1: try consolidates(places[0], places[2]) can Global{Read,Write}
+                2: try screens(places[0])
+                _: refuses(places[0])
+
+    public:
+        # Whether a check ended without an error and was right.
+        def checked(places: view[sview], check: usize) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Global.Read, Global.Write]:
+            catch outcome(places, check) can Global{Read,Write}:
+                right: right
+                error _: false
+
+def main(argc: i64, argv: mutable void&) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Global.Read, Global.Write]:
+    return 7 if argc != 4
+    places: sview[3] = [text_at(argv, 1), text_at(argv, 2), text_at(argv, 3)]
+    (check.i32() + 1 if found == 0 and not (LearnerTests::checked(places[:], check) can Global{Read,Write}) else found for check in 0..<Checks with found: i32 = 0)
