@@ -103,7 +103,7 @@ extend Native:
                 0
 
         def asked_library(ports: PortTable&, run: mutable PortRun&, expert: ExpertNumber, cases: CaseTable, answers: mutable view[ValueNumber]) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            step: BoundStep = get run.steps[expert.number] else return 0
+            step: BoundStep = get (run.steps[expert.number]) else return 0
             for case in 0..<cases.count |run, answers|:
                 answers[case] <- get port_answer(port_reply(step, ports.capacities[expert.number], cases.values[case * cases.arity:(case + 1) * cases.arity], &run.values, &run.room), &run.values) else return case
             cases.count

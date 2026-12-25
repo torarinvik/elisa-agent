@@ -121,7 +121,7 @@ module ObjectStores:
                 places[object.object] <- place
 
         def place_in(places: view[usize?], object: usize) -> usize can[Abort.Panic]:
-            get places[object] else panic("the object of a part was reached")
+            get (places[object]) else panic("the object of a part was reached")
 
         def part_numbers(store: ObjectStore&, scopes: InstallScopes&) -> darray[i64] can[Abort.Panic, Memory.Allocate]:
             for part in scopes.parts |numbers: mutable darray[i64] = [], places: darray[usize?] = places_of(store, scopes)| -> numbers:

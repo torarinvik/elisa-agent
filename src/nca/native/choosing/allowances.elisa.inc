@@ -60,7 +60,7 @@ module Allowances:
 
         # What the action at a place that may be taken is worth.
         def worth_at(worths: view[f64?], place: i64) -> f64 can[Abort.Panic]:
-            get worths[place] else panic("an action that may be taken has a worth")
+            get (worths[place]) else panic("an action that may be taken has a worth")
 
         # The permitted action of greatest worth and bonus, and its bonus.
         def best_spoken(book: AllowanceBook&, worths: view[f64?], signals: view[f64]) -> (place: i64, bonus: f64) can[Memory.Allocate, Abort.Panic]:

@@ -1,0 +1,26 @@
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/kernel.elisa"
+
+"""
+A run on bytes that is asked for an expert which its plan does not have, or which has no library: it fails, and the run goes on.
+"""
+
+extend Native:
+    public:
+        # Whether each of these experts fails in a run whose plan has the one expert KNOWN, without a library.
+        def all_fail(ports: PortTable&, known: ExpertNumber, asked: view[ExpertNumber]) -> bool error[PortError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            experts: ExpertNumber[1] = [known]
+            payload: u8[1] = [7]
+            ends: i64[1] = [1]
+            store: mutable ByteMessages = try (byte_messages(ports, experts[:], payload[:], ends[:]) can Global{Read,Write})
+            given: ValueNumber[1] = [ValueNumber{number: 0}]
+            for expert in asked |store, failed: bool = true| -> failed:
+                failed <- failed and library_answer(&store, expert, given[:]) is Asked.Failed
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    ports: PortTable = PortTable{paths: [0], path_starts: [0, 0, 0], versions: [0, 0, 0], capacities: [8, 8, 8]}
+    asked: ExpertNumber[3] = [ExpertNumber{number: 2}, ExpertNumber{number: 0}, ExpertNumber{number: 9}]
+    catch (Native::all_fail(&ports, asked[0], asked[:]) can Global{Read,Write}):
+        failed: 0 if failed else 1
+        error _: 2

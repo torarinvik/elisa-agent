@@ -389,6 +389,11 @@ def test_a_kernel_that_changes_places_with_its_experts(tmp_path: Path, level: st
     run_program("moved", tmp_path, level)
 
 
+@pytest.mark.parametrize("level", ("-O0", "-O2"))
+def test_a_run_is_asked_for_an_expert_that_it_has_not(tmp_path: Path, level: str) -> None:
+    run_program("unknown_experts", tmp_path, level)
+
+
 def test_a_program_has_experts_loaded_within_a_budget(tmp_path: Path) -> None:
     run_program("loaded", tmp_path)
 

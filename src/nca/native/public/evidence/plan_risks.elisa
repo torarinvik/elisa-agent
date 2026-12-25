@@ -184,11 +184,11 @@ module PlanRisks:
 
         handler static OfCases(proofs: view[ProvenExpert?]) for ColumnProofs:
             def exact(column: i64) -> bool:
-                known: ProvenExpert = get proofs[column] else return false
+                known: ProvenExpert = get (proofs[column]) else return false
                 known.proof is ExpertProof.Exact
 
             def bound(column: i64, chance: f64) -> f64?:
-                known: ProvenExpert = get proofs[column] else return null
+                known: ProvenExpert = get (proofs[column]) else return null
                 rate_of(known, chance)
 
         # A bound on an expert's rate that is wrong with at most this chance.

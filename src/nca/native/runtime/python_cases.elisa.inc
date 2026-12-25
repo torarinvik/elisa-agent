@@ -335,7 +335,7 @@ module PythonCases:
 
         def keep_answers(cases: HeldCases&, keys: view[i64], answers: view[ValueNumber?]) -> void error[NumberingError] can[Abort.Panic]:
             for place, key in keys.enumerate():
-                answer: ValueNumber = get answers[place] else return
+                answer: ValueNumber = get (answers[place]) else return
                 try keep_answer(cases, key, answer)
 
         def charge(cases: HeldCases&, expert: py::Object, table: CaseTable, row: i64, owner: i64, matters: AnswerDemand, answer: ValueNumber) -> void error[NumberingError] can[Abort.Panic]:

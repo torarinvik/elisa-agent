@@ -45,7 +45,8 @@ extend Native:
                 store.room.starts.push(0)
                 store.room.stops.push(0)
             place: i64 = NumberMaps::found(&store.places, expert.number, -1)
-            step: BoundStep = get store.steps[place] else return Asked.Failed
+            return Asked.Failed if place < 0
+            step: BoundStep = get (store.steps[place]) else return Asked.Failed
             reply_kept(store, port_reply(step, store.capacities[place], inputs, &store.values, &store.room))
 
         def reply_kept(store: mutable ByteMessages&, reply: Reply) -> Asked can[Memory.Allocate, Abort.Panic]:
