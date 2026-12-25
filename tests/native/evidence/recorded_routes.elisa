@@ -1,0 +1,151 @@
+"""
+A program without Python that changes a route by the cases in its store of records:
+
+    recorded_routes STORE       make STORE and use it
+
+It exits with the number of the first check that fails. A record of a case holds a letter that says nothing, a number and its double.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "channel_store.elisa"
+include "routes/recorded_trials.elisa"
+include "planning/composed_plans.elisa"
+include "evidence/plan_replays.elisa"
+
+const Cases: usize = 100
+const Only: RouteNumber = RouteNumber{number: 0}
+
+# Expert 0 doubles every number, expert 1 fails at 40 and expert 2 is wrong at 0 and from 90 on.
+handler static Doublers(asked: mutable usize&) for OwnExperts:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]], authority: Authority) -> OwnAnswer:
+        number: u8 = inputs[0][0]
+        asked <- asked + 1
+        return OwnAnswer.Failed if expert.number == 1 and number == 40
+        OwnAnswer.Value([(2 * number.i64() + (1 if expert.number == 2 and (number == 0 or number >= 90) else 0)).u8()], 1.0)
+
+handler static Labelled() for RouteRecords:
+    def given(route: RouteNumber, record: view[u8]) -> darray[BytesPart]?:
+        return null if record.len != 3
+        [BytesPart{first: 1, stop: 2}]
+    def judged(route: RouteNumber, record: view[u8], answer: view[u8]) -> bool:
+        record[2:].sview() == answer.sview()
+
+handler static Unchanging() for ExpertContents:
+    def content(expert: ExpertNumber) -> darray[u8]:
+        [1]
+
+struct Doubling:
+    kernel: Kernel
+    plans: darray[Kernels::PlanNumber]
+
+def doubling() -> Doubling error[KernelError, StepError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    plans: darray[Kernels::PlanNumber] =
+        names: sview[3] = ["example.first", "example.second", "example.third"]
+        for name in names |kernel, plans: darray[Kernels::PlanNumber] = []| -> plans:
+            expert: ExpertNumber = try (Kernels::install_own(&kernel, Kernels::OwnExpert{identity: name, version: "1", inputs: ["example.number"], output: "example.double", effects: []}) can Global{Read,Write})
+            plans.push(try (ComposedPlans::of_expert(&kernel, expert) can Global{Read,Write}))
+    Doubling{kernel: move kernel, plans: plans}
+
+# Writes the cases and gives their references.
+def written(records: RecordStore&) -> darray[darray[u8]] error[RecordError] can[StoreAccess, Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe.PointerCast]:
+    bytes: darray[u8] = [[120, place / 3, 2 * (place / 3)][place % 3].u8() for place in 0..<3 * Cases]
+    cases: darray[Record] = [Record{kind: "example:Case/v1", bytes: bytes[3 * number:3 * number + 3], producer: "example.sensor", observed_at: RecordNumber.Whole(1), parents: [], confidence: null, supersedes: null} for number in 0..<Cases]
+    [place.reference for place in try RecordStores::appended(records, cases[:])]
+
+# A store in which the present plan of the one route is attested to be right in all cases.
+def attested(cases: view[sview]) -> PackageStore error[PackageStoreError, AttestationError, CanonicalValueError] can[Abort.Panic, Memory.Allocate]:
+    store: mutable PackageStore = PackageStores::empty()
+    _ = |store|
+        _ = try PackageStores::put(&store, PackageObject.Expert(try described()))
+        outcomes: darray[RecordOutcome] = [RecordOutcome{record: case, right: true} for case in cases]
+        name: darray[u8] = PackageStores::reference(&store, 0)
+        try PackageStores::put(&store, PackageObject.Claim(Attestations::named(try Attestations::retained_evaluation(name[:].sview(), outcomes[:]), "example.issuer")))
+    store
+
+def described() -> ExpertObject error[CanonicalValueError] can[Abort.Panic, Memory.Allocate]:
+    signature: ManifestContract = ManifestContract{inputs: ["example.number"], output: "example.double", slots: []}
+    costs: ObjectCosts = ObjectCosts{cost: ObjectNumber.Real(1.0), calls: [], expected: null}
+    manifest: ObjectManifest = ObjectManifest{identity: "example.route", version: "1", contract: ObjectContract{signature: signature, relevant: []}, costs: costs, effects: [], witness: null}
+    arguments: darray[CanonicalField] = []
+    ExpertObject{manifest: manifest, entry: "example:expert", arguments: try CanonicalValues::object(arguments[:]), weights: null, size: 0, dependencies: [], accounts_inside: false}
+
+def proposed(table: mutable PlanRouteTable&, doubles: Doubling&, plan: usize, store: PackageStore&, records: RecordStore&) -> RouteChange error[PlanRouteError] can[StoreAccess, Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    asked: mutable usize = 0
+    proposals: RouteProposal[1] = [RouteProposal{route: Only, plan: doubles.plans[plan]}]
+    issuers: sview[1] = ["example.issuer"]
+    can OwnExperts with Doublers(&asked):
+        can ExpertContents with Unchanging():
+            can RouteRecords with Labelled():
+                can RouteTrials with TrialsOfRecords(&doubles.kernel, records, Allowance{calls: 1}, Kernels::Granted.Everything):
+                    return try PlanRoutes::changed(table, &doubles.kernel, store, TrustedIssuers.Named(issuers[:]), proposals[:], ReplayLimits{cases: 1000})
+
+def table_of(doubles: Doubling&, store: PackageStore&) -> PlanRouteTable error[PlanRouteError] can[Memory.Allocate, Abort.Panic]:
+    name: darray[u8] = PackageStores::reference(store, 0)
+    inputs: sview[1] = ["example.number"]
+    issuers: sview[1] = ["example.issuer"]
+    routes: PlanRoute[1] = [PlanRoute{name: name[:].sview(), inputs: inputs[:], output: "example.double", plan: doubles.plans[1]}]
+    can ExpertContents with Unchanging():
+        return try PlanRoutes::table(&doubles.kernel, store, TrustedIssuers.Named(issuers[:]), routes[:])
+
+def refusal(table: mutable PlanRouteTable&, doubles: Doubling&, store: PackageStore&, records: RecordStore&) -> i64 can[StoreAccess, Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    catch (proposed(table, doubles, 0, store, records) can Global{Read,Write}):
+        _: 0
+        error reason:
+            match reason:
+                PlanRouteError.Valueless(route): 1 + route
+                PlanRouteError.Interrupted(route): 11 + route
+                _: 100
+
+def changes(doubles: Doubling&, store: PackageStore&, path: cstr, records: RecordStore&) -> i32 error[PlanRouteError] can[StoreAccess, Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    table: mutable PlanRouteTable = try table_of(doubles, store)
+    # The channel has no such cases, and there is no such file.
+    elsewhere: RecordStore = RecordStores::named(path, "other")
+    nowhere: RecordStore = RecordStores::named("/nonexistent/store", "cases")
+    return 10 if (refusal(&table, doubles, store, &elsewhere) can Global{Read,Write}) != 1 or (refusal(&table, doubles, store, &nowhere) can Global{Read,Write}) != 11
+    if not told(try (proposed(&table, doubles, 2, store, records) can Global{Read,Write}), false, 11):
+        11
+    elif not told(try (proposed(&table, doubles, 0, store, records) can Global{Read,Write}), true, 0):
+        12
+    else:
+        0 if PlanRoutes::plan(&table, Only).number == doubles.plans[0].number else 13
+
+# The present plan is wrong in one case, where both others are right.
+def told(change: RouteChange, accepted: bool, losses: i64) -> bool can[Abort.Panic]:
+    verdict: RouteVerdict& = &change.verdicts[0]
+    change.accepted == accepted and verdict.retained.losses == losses and verdict.present.losses == losses and verdict.present.wins == 1 and verdict.cases.count == Cases
+
+# Two plans side by side without a table. Each is asked once in each case.
+def compared(doubles: Doubling&, records: RecordStore&, cases: view[sview]) -> i32 error[PlanRouteError] can[StoreAccess, Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    asked: mutable usize = 0
+    right: mutable darray[bool] = [false for _ in 0..<2 * Cases]
+    types: sview[1] = ["example.number"]
+    can OwnExperts with Doublers(&asked):
+        can RouteRecords with Labelled():
+            try (RecordedTrials::right(&doubles.kernel, records, Only, doubles.plans[1:3], types[:], cases, Allowance{calls: 1}, Kernels::Granted.Everything, right[:]) can Global{Read,Write})
+    replay: PlanReplay =
+        before: darray[bool] = [true for _ in cases]
+        PlanReplays::compared(right[0:Cases].clone(), right[Cases:].clone(), before[:])
+    return 20 if replay.present[40] or not replay.present[41] or replay.proposed[0] or not replay.proposed[89] or replay.proposed[90]
+    0 if asked == 2 * Cases and replay.retained.losses == 11 and not PlanReplays::accepted(&replay, 10) and PlanReplays::accepted(&replay, 11) else 21
+
+def names(references: view[darray[u8]]) -> darray[sview] can[Memory.Allocate]:
+    [reference[:].sview() for reference in references]
+
+def used(path: cstr) -> i32 error[StoreError, KernelError, StepError, RecordError, PackageStoreError, AttestationError, CanonicalValueError, PlanRouteError] can[StoreAccess, Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    doubles: Doubling = try (doubling() can Global{Read,Write})
+    _ = try ChannelStores::created(path, 7, 1000000)
+    # Room for a few records at a time.
+    records: RecordStore = RecordStores::named(path, "cases", room: 1000)
+    references: darray[darray[u8]] = try written(&(try RecordStores::opened(path, "cases")))
+    store: PackageStore = try attested(names(references[:])[:])
+    changed: i32 = try (changes(&doubles, &store, path, &records) can Global{Read,Write})
+    changed if changed != 0 else (try (compared(&doubles, &records, names(references[:])[:]) can Global{Read,Write}))
+
+def main(count: i32, given: mutable void&) -> i32 can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    return 90 if count != 2
+    arguments: mutable cstr&& = given.cast[mutable cstr&&]
+    can StoreAccess with StoreAccesses::Unrestricted():
+        catch (used(arguments[1].cast[cstr]) can Global{Read,Write}):
+            failed: return failed
+            error _: return 91

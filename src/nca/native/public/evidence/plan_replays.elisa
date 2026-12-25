@@ -50,6 +50,11 @@ module PlanReplays:
         def accepted(replay: PlanReplay&, most_losses: i64) -> bool:
             replay.retained.losses <= most_losses and replay.since_present.losses <= most_losses
 
+        # The same comparison for a program that has run both plans itself and knows where each was right.
+        def compared(present: darray[bool], proposed: darray[bool], before: view[bool]) -> PlanReplay can[Abort.Panic]:
+            requires present.count == before.len and proposed.count == before.len
+            PlanReplay{present: present, proposed: proposed, retained: KeptEvidence::changed(before, proposed[:]), since_present: KeptEvidence::changed(present[:], proposed[:])}
+
     private:
         def checked(cases: KnownCases, before: view[bool]) -> void error[EvidenceError]:
             raise EvidenceError.Shape if before.len != cases.answers.len or cases.given.len != cases.answers.len * cases.inputs
@@ -63,6 +68,3 @@ module PlanReplays:
                 Kernels::Attempt.Stopped(reason, _, _):
                     raise reason if not PlanFailures::is_own(reason)
                     false
-
-        def compared(present: darray[bool], proposed: darray[bool], before: view[bool]) -> PlanReplay can[Abort.Panic]:
-            PlanReplay{present: present, proposed: proposed, retained: KeptEvidence::changed(before, proposed[:]), since_present: KeptEvidence::changed(present[:], proposed[:])}

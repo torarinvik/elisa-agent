@@ -631,7 +631,9 @@ can't change before somebody attests it again. `changed` runs the present and th
 (`runtime/exchanged_plans.elisa.inc`). A change is made for all routes or for none, and going back is one like any other. The table
 ([`retention/route_tables.elisa.inc`](src/nca/native/retention/route_tables.elisa.inc)) neither holds plans nor runs them. It asks through
 `RouteTrials` how plans do, for which [`route_trials.elisa`](src/nca/native/public/routes/route_trials.elisa) has a handler on bytes,
-case by case, and one on a program's own messages, all cases together. `PlanFailures::is_own` says for all of them, and for
+case by case, and one on a program's own messages, all cases together, and
+[`recorded_trials.elisa`](src/nca/native/public/routes/recorded_trials.elisa) one on the records of a store, read some at a time.
+`PlanFailures::is_own` says for all of them, and for
 `PlanReplays`, what counts as wrong and what stops the change. Through `ExpertContents` the table asks whether an expert is what it
 was when its plan came in, and once more before a change is made; `packages/packaged_experts.elisa` checks the libraries of a folder
 by their digests. `tests/native/evidence/plan_routes.elisa` compares both handlers with a count by hand in random worlds.
