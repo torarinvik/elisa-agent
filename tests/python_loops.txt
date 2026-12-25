@@ -111,7 +111,7 @@
 13 77 src/nca/retention/graph.py
 2 8 src/nca/retention/history.py
 12 75 src/nca/retention/native.py
-6 30 src/nca/retention/native_sampled.py
+6 27 src/nca/retention/native_sampled.py
 1 5 src/nca/retention/plasticity.py
 2 8 src/nca/retention/reasons.py
 13 69 src/nca/retention/route_replay.py

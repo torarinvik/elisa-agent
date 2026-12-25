@@ -340,7 +340,9 @@ class NativeReplay(Held, settled=("capacity", "confidence", "max_cases")):
         """
         self._check_route(route)
         chosen = _column(cases)
-        if sampler is not None and not sampler.unused(route).isdisjoint(chosen):
+        if sampler is not None and sampler.replay is not self:
+            raise ValueError("the gate draws from the cases of another replay")
+        if sampler is not None and sampler.may_draw(route, chosen):
             raise ValueError("consolidation must not train on cases the gate has not drawn")
         recorded = self._recorded = self.record(chosen, route=route, into=self._recorded)
         fitted = distill(recorded)
@@ -355,11 +357,7 @@ class NativeReplay(Held, settled=("capacity", "confidence", "max_cases")):
                 raise IndexError("the fitter named no registered library") from error
         if sampler is None or not self._is_library(candidate):
             raise IndexError("the fitter named no registered library")
-        verdict, retired = sampler.decide({route: candidate}), ()
-        if verdict.accepted:
-            replaced = self.install(route, candidate)
-            # A library still serves if any route names it as its version or its judge.
-            retired = () if self._kernel.is_serving(self._store, replaced) else (replaced,)
+        verdict, retired = sampler.consolidate(route, candidate)
         return NativeConsolidation(verdict, candidate, len(chosen), retired)
 
     def consolidate_selected(self, route: int, options: Sequence[int], cases: Sequence[int], *,

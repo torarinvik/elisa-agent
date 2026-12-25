@@ -38,8 +38,6 @@ def is_version(kept: KeptStore&, version: i64) -> bool can[Abort.Panic]:
 def is_learner(kept: KeptStore&, learner: i64) -> bool:
     learner >= 0 and learner < kept.state.learners.last.count.i64()
 
-def is_serving(kept: KeptStore&, version: i64) -> bool:
-    StoreParts::is_serving(&kept.state, version)
 
 def retain(kept: mutable KeptStore&, route: i64, input: view[u8], label: view[u8], right: bool) -> i64 error[StoreError] can[Memory.Allocate, Abort.Panic]:
     try ReplayStores::retained(&kept.state, route, input, label, right)
@@ -192,6 +190,17 @@ def decisions_made(samples: KeptSamples&) -> i64 can[Abort.Panic]:
 def decide_encoded(samples: mutable KeptSamples&, kept: mutable KeptStore&, candidates: view[i64], losses: mutable view[i64], verdicts: mutable view[i64], trial: bool) -> i64 error[EpisodeError] can[Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     try SampledPools::decided(&samples.state, &kept.state, candidates, losses, verdicts, trial) can Global{Read,Write}
 
+# Whether a decision may still draw one of these cases of a route.
+def may_draw(samples: mutable KeptSamples&, kept: KeptStore&, route: i64, cases: view[i64]) -> bool error[StoreError] can[Memory.Allocate, Abort.Panic]:
+    raise StoreError.Unknown if not StoreParts::is_route(&kept.state, route)
+    SampledPools::may_draw(&samples.state, &kept.state, route, cases)
+
+# Decides on one version as `decide_encoded` does, and takes it into use if it is accepted. Gives the version that no
+# route names any more, or -1.
+def consolidate_sampled(samples: mutable KeptSamples&, kept: mutable KeptStore&, route: i64, version: i64, losses: mutable view[i64], verdicts: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    raise EpisodeError.InvalidContract if not StoreParts::is_route(&kept.state, route) or not StoreParts::is_version(&kept.state, version)
+    try SampledPools::consolidated(&samples.state, &kept.state, route, version, losses, verdicts) can Global{Read,Write}
+
 export pymodule replaying:
     class KeptStore = KeptStore
     class KeptSamples = KeptSamples
@@ -203,7 +212,6 @@ export pymodule replaying:
     fn add_route
     fn is_version
     fn is_learner
-    fn is_serving
     fn retain
     fn pack_retained
     fn retain_columns
@@ -235,3 +243,5 @@ export pymodule replaying:
     fn knows_route
     fn decisions_made
     fn decide_encoded
+    fn may_draw
+    fn consolidate_sampled

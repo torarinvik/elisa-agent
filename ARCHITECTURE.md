@@ -1390,10 +1390,10 @@ is judged and no label is read. The caller's fitter is given that recording
 and names the candidate's library, and the candidate is installed only if
 the replay gate admits it, or, with a `NativeSampledGate`, only if a sampled
 decision does and the training cases were already drawn. Elisa refuses a
-training case that is not the route's. The fitter is the caller's and runs
-between the two calls; the check that training cases were drawn, and the
-forgetting of known answers after a sampled install, are still Python loops
-over the route's cases. `tests/native/test_native_consolidation.py` compares
+training case that is not the route's, says whether one may still be drawn
+(`may_draw`), and decides, installs and retires in one call
+(`consolidate_sampled`). The fitter is the caller's and runs between the
+recording and the decision. `tests/native/test_native_consolidation.py` compares
 recordings with Python twins of the test experts; there is no differential
 test against the Python `consolidate`, whose routes are plans of Python
 modules. `learning.consolidation:consolidating` records, fits and installs

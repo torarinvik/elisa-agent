@@ -6,7 +6,7 @@ many are retained.
 from __future__ import annotations
 
 from array import array
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -153,6 +153,21 @@ class NativeSampledGate:
         row = self.encode([candidates])
         verdicts, losses = array("q", bytes(8 * _VERDICT_COLUMNS)), array("q", bytes(8 * len(row)))
         self.decide_encoded(row, verdicts, losses)
+        return self._told(candidates, verdicts, losses)
+
+    def may_draw(self, route: int, cases: array[int]) -> bool:
+        """Whether a decision may still draw one of these cases of a route."""
+        self.replay._check_route(route)
+        return self._kernel.may_draw(self._samples, self.replay._store, route, cases)
+
+    def consolidate(self, route: int, candidate: int) -> tuple[SampledVerdict, tuple[int, ...]]:
+        """Decide on a route's candidate version and make it the current one if it is accepted; also the library that no
+        route names any more, if there is one."""
+        verdicts, losses = array("q", bytes(8 * _VERDICT_COLUMNS)), array("q", bytes(8 * len(self.replay)))
+        retired = self._kernel.consolidate_sampled(self._samples, self.replay._store, route, candidate, losses, verdicts)
+        return self._told((route,), verdicts, losses), () if retired < 0 else (retired,)
+
+    def _told(self, candidates: Iterable[int], verdicts: array[int], losses: array[int]) -> SampledVerdict:
         index, cases, _, calls = verdicts
         lost = tuple((route, losses[route]) for route in candidates)
         return SampledVerdict(None if index < 0 else index, cases, () if index < 0 else lost,

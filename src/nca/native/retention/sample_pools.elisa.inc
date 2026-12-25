@@ -148,6 +148,26 @@ module SampledPools:
             pools.trial.extend(pools.positions[:])
             try drawn(Pools{cases: pools.order[:], ends: pools.ends[:]}, sampling(pools, store), store, candidates, pools.trial[:] if trial else pools.positions[:], losses, verdicts) can Global{Read,Write}
 
+        # Whether a decision may still draw one of these cases.
+        def may_draw(pools: mutable SamplePools&, store: ReplayStore&, route: i64, cases: view[i64]) -> bool can[Memory.Allocate, Abort.Panic]:
+            requires StoreParts::is_route(store, route)
+            grown(pools, store)
+            waiting: darray[bool] =
+                for case in pools.pools[route].cases[pools.positions[route].usize():] |waiting: darray[bool] = [false for _ in store.cases.owners]| -> waiting:
+                    waiting[case] <- true
+            any case in cases where case >= 0 and case.usize() < waiting.count and waiting[case]
+
+        # Take VERSION into use on a route if fresh cases show no loss by it. LOSSES and VERDICTS are as `decided` writes them.
+        # Gives the version that no route names any more, or -1.
+        def consolidated(pools: mutable SamplePools&, store: mutable ReplayStore&, route: i64, version: i64, losses: mutable view[i64], verdicts: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            requires StoreParts::is_route(store, route) and StoreParts::is_version(store, version)
+            row: darray[i64] = [(version if place == route else -1) for place in 0..<store.routes.places.count.i64() / 2]
+            _ = try decided(pools, store, row[:], losses, verdicts, false) can Global{Read,Write}
+            return -1 if verdicts[2] != 1
+            catch ReplayStores::installed(store, route, version):
+                replaced: -1 if StoreParts::is_serving(store, replaced) else replaced
+                error _: raise EpisodeError.InvalidContract
+
     private:
         def taken_out(pools: mutable SamplePools&, store: ReplayStore&, route: i64, cases: view[i64], retire: bool) -> usize error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             try Native::withdraw_cases(route, store.cases.owners[:], pools.membership[:], pools.pools[route].cases[:], pools.positions[:], cases, retire)

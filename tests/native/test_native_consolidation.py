@@ -117,6 +117,13 @@ def test_sampled_consolidation_trains_only_on_drawn_cases(libraries: dict[str, P
     assert replay.current(route) == admitted.candidate
     # What was known of the replaced version's answers is forgotten.
     assert replay.known(drawn[0]) is None
+    # A version that loses a drawn case is not taken into use, and a gate draws from its own replay only.
+    refused = replay.consolidate(route, lambda recorded: libraries["hesitant"], drawn, sampler=sampler)
+    assert not refused.accepted and refused.retired == () and replay.current(route) == admitted.candidate
+    assert sampler.decisions == 3
+    other, elsewhere = routed(libraries, 4)
+    with pytest.raises(ValueError, match="another replay"):
+        other.consolidate(elsewhere, lambda recorded: same, [], sampler=sampler)
 
 
 def test_selection_takes_the_first_library_that_reproduces_the_route(libraries: dict[str, Path], tmp_path: Path) -> None:
