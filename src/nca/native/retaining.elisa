@@ -147,6 +147,9 @@ export pymodule retaining:
     fn open_routes
     fn copy_routes
     fn routes_asking
+    fn check_training
+    fn check_undrawn
+    fn is_unasked
     fn route_experts
     fn check_experts
     fn change_routes

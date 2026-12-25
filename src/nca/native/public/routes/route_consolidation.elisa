@@ -1,0 +1,111 @@
+"""
+Lets a compact expert take the place of a piece that has gathered corrections, in every route that asks it (THEORY §43.10).
+
+`recorded` runs training cases through the present plans of routes and gives what the piece was asked there and what it answered.
+No new labels are needed. The program makes another expert from these examples and installs it. `proposed` plans every route that
+asks the piece with that expert in its place. `replaced` has the routes of a table (`plan_routes.elisa`) go by these plans if that
+does no harm to any attested case, and `sampled` if it does none to cases that a gate draws.
+
+    examples: darray[Kernels::ExpertCall] = try PieceConsolidation::recorded(&routes, &kernel, piece, training[:], allowed)
+    compact: ExpertNumber = ...
+    exchange: PieceExchange = try PieceConsolidation::proposed(&routes, &kernel, piece, compact)
+    can RouteTrials with TrialsOfBytes(&kernel, allowed, granted):
+        done: ConsolidatedPiece = try PieceConsolidation::replaced(&routes, &kernel, &store, trusted, &exchange, limits)
+
+Where a gate is to decide, the training cases may not be among those that it can still draw: the expert would then be judged by what
+it was made from. `recorded_beside` refuses such a case.
+"""
+include "./route_trials.elisa"
+
+# Cases that show how a piece behaves in a route, by the names that `RouteExamples` knows them by.
+struct TrainingCases:
+    route: RouteNumber
+    cases: view[sview]
+
+# Another expert in the place of a piece, for each route whose plan asks that.
+struct PieceExchange:
+    piece: ExpertNumber
+    proposals: darray[RouteProposal]
+
+struct ConsolidatedPiece:
+    change: RouteChange
+    # Whether no route's plan asks the piece any more. It stays in the kernel.
+    retired: bool
+
+struct SampledConsolidation:
+    change: SampledChange
+    retired: bool
+
+error ConsolidationError:
+    # The table has no such route.
+    Route(route: i64)
+    # The plan of a training case's route doesn't ask the piece.
+    Unused(route: i64)
+    # The piece works inside an expert that is a plan itself, where no other can take its place.
+    Inside(route: i64)
+    # A library asks the piece in one of its slots, where nobody notes what it is given.
+    Slot(route: i64)
+    # The gate may still draw the case with this place among all training cases.
+    Undrawn(case: i64)
+    # The program has no values for a case of the route.
+    Valueless(route: i64)
+    # The route gave no answer in a training case.
+    Stopped(route: i64, reason: KernelError)
+
+module PieceConsolidation:
+    public:
+        # What a piece is given and answers when the training cases run through their routes, in the order in which it answers. Each case
+        # has the allowance to itself.
+        def recorded(table: PlanRouteTable&, kernel: Kernel&, piece: ExpertNumber, training: view[TrainingCases], allowed: Allowance, granted: Kernels::Granted = Kernels::Granted.Everything) -> darray[Kernels::ExpertCall] error[ConsolidationError] can[RouteExamples, OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            try asked_there(table, kernel, piece, training)
+            for examples in training |found: darray[Kernels::ExpertCall] = []| -> found:
+                for case in examples.cases |found|:
+                    met: darray[Kernels::ExpertCall] = try (followed(table, kernel, piece, examples.route, case, allowed, granted) can Global{Read,Write})
+                    found.extend(met[:])
+
+        # The same where a gate is to decide on what is made from the examples.
+        def recorded_beside(table: PlanRouteTable&, kernel: Kernel&, gate: SampledGate&, piece: ExpertNumber, training: view[TrainingCases], allowed: Allowance, granted: Kernels::Granted = Kernels::Granted.Everything) -> darray[Kernels::ExpertCall] error[ConsolidationError] can[RouteExamples, OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            cases: darray[sview] = [case for examples in training for case in examples.cases]
+            if RouteTables::undrawn(&table.held, gate, piece, cases[:]) is place:
+                raise ConsolidationError.Undrawn(place.i64())
+            try (recorded(table, kernel, piece, training, allowed, granted) can Global{Read,Write})
+
+        # Plans the routes that ask a piece with another expert in its place. The plans stay in the kernel, whatever becomes of them.
+        def proposed(table: PlanRouteTable&, kernel: mutable Kernel&, piece: ExpertNumber, compact: ExpertNumber) -> PieceExchange error[PlanRouteError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            changes: ExpertChange[1] = [ExpertChange{earlier: piece, later: compact}]
+            PieceExchange{piece: piece, proposals: try (PlanRoutes::exchanges(table, kernel, changes[:]) can Global{Read,Write})}
+
+        # Has the routes go by an exchange if that does no harm to any attested case.
+        def replaced(table: mutable PlanRouteTable&, kernel: Kernel&, store: PackageStore&, trusted: TrustedIssuers, exchange: PieceExchange&, limits: ReplayLimits) -> ConsolidatedPiece error[PlanRouteError] can[RouteTrials, ExpertContents, Memory.Allocate, Abort.Panic]:
+            change: RouteChange = try PlanRoutes::changed(table, kernel, store, trusted, exchange.proposals[:], limits)
+            retired: bool = change.accepted and RouteTables::is_unasked(&table.held, exchange.piece)
+            ConsolidatedPiece{change: change, retired: retired}
+
+        # The same on cases that a gate draws.
+        def sampled(table: mutable PlanRouteTable&, kernel: Kernel&, store: PackageStore&, trusted: TrustedIssuers, exchange: PieceExchange&, gate: mutable SampledGate&) -> SampledConsolidation error[PlanRouteError] can[RouteTrials, ExpertContents, Memory{Allocate,Release}, Abort.Panic]:
+            change: SampledChange = try PlanRoutes::sampled(table, kernel, store, trusted, exchange.proposals[:], gate)
+            retired: bool = change.accepted and RouteTables::is_unasked(&table.held, exchange.piece)
+            SampledConsolidation{change: change, retired: retired}
+
+    private:
+        # Whether the present plan of each training case's route asks the piece itself.
+        def asked_there(table: PlanRouteTable&, kernel: Kernel&, piece: ExpertNumber, training: view[TrainingCases]) -> void error[ConsolidationError] can[Memory.Allocate, Abort.Panic]:
+            routes: darray[RouteNumber] = [examples.route for examples in training]
+            for route in routes:
+                raise ConsolidationError.Route(route.number) if route.number < 0 or route.number >= table.held.routes.count.i64()
+            if RouteTables::not_asking(&table.held, piece, routes[:]) is route:
+                raise ConsolidationError.Unused(route.number)
+            for route in routes:
+                asked: darray[ExpertNumber] = KernelLibrary::asked_itself(&kernel.held, PlanRoutes::plan(table, route))
+                raise ConsolidationError.Inside(route.number) if not (any expert in asked where expert.number == piece.number)
+
+        # Runs a case through its route, and gives what the piece was asked meanwhile.
+        def followed(table: PlanRouteTable&, kernel: Kernel&, piece: ExpertNumber, route: RouteNumber, case: sview, allowed: Allowance, granted: Kernels::Granted) -> darray[Kernels::ExpertCall] error[ConsolidationError] can[RouteExamples, OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            values: darray[darray[u8]] = get RouteExamples.given(route, case) else raise ConsolidationError.Valueless(route.number)
+            raise ConsolidationError.Valueless(route.number) if values.count != table.held.routes[route.number].inputs.count
+            given: darray[Kernels::Value] = [Kernels::Value{type_name: table.held.routes[route.number].inputs[place][:].sview(), bytes: value[:]} for place, value in values.enumerate()]
+            run: WatchedRun = KernelLibrary::attempted_watching(&kernel.held, PlanRoutes::plan(table, route), given[:], piece, allowed, granted) can Global{Read,Write}
+            if run.attempt is Kernels::Attempt.Stopped(reason, _, _):
+                raise ConsolidationError.Stopped(route.number, reason)
+            raise ConsolidationError.Slot(route.number) if run.missed
+            run.calls

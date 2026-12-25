@@ -18,14 +18,15 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from nca import native
 from nca.abi import Module
 from nca.effects import invoke_scoped
 from nca.evidence import Issuers
 from nca.memory import MemoryBackend
 from nca.objects import Ref
 from nca.planner import Plan
-from nca.retention.routes import GuardedUpdate, RouteCatalog, _rewrite
-from nca.retention.sampled import SampledGate
+from nca.retention.routes import GuardedUpdate, RouteCatalog, _refuse, _rewrite
+from nca.retention.sampled import SampledGate, packed
 from nca.runtime import RiskLedger, execute
 from nca.workspace import Workspace
 
@@ -62,17 +63,25 @@ class Consolidation:
         return self.update.accepted
 
 
+def _number(catalog: RouteCatalog, piece: Module) -> int:
+    """The piece's number in the catalog's table, or -1 where no route has it."""
+    return catalog._experts.numbers.get(id(piece), -1)
+
+
 def record(catalog: RouteCatalog, piece: Module, training: Sequence[tuple[str, Ref]],
            memory: MemoryBackend, *, budget: int) -> list[Example]:
     """The piece's inputs and outputs when each ``(anchor, record)`` runs
     through that protected route's current plan."""
+    kernel = native.required("retaining")
+    try:
+        kernel.check_training(catalog._table, _number(catalog, piece), *packed(anchor for anchor, _ in training))
+    except kernel.RouteTableError as error:
+        _refuse(error)
     examples: list[Example] = []
     recorder = _Recorder(piece, examples)
     plans: dict[str, Plan] = {}
     for anchor, reference in training:
         route = catalog.routes[anchor]
-        if anchor not in catalog.dependents(piece):
-            raise ValueError("training routes must use the consolidated piece")
         if anchor not in plans:
             plans[anchor] = _rewrite(route.plan, {id(piece): recorder}, {})
         messages, _ = route.decode(memory.get(reference))
@@ -88,17 +97,15 @@ def consolidate(catalog: RouteCatalog, piece: Module,
                 sampler: SampledGate | None = None) -> Consolidation:
     """Distill ``piece`` from recorded behavior and publish it only if the gate
     admits it on every protected route that uses ``piece``."""
-    training = tuple(training)
+    training, kernel, number = tuple(training), native.required("retaining"), _number(catalog, piece)
     if sampler is not None:
-        affected = catalog.dependents(piece)
-        unused = frozenset().union(*(sampler.unused(anchor) for anchor in affected))
-        if any(reference in unused for _, reference in training):
-            raise ValueError("consolidation must not train on cases the gate has not drawn")
+        try:
+            kernel.check_undrawn(catalog._table, sampler._kept, number, *packed(reference for _, reference in training))
+        except kernel.RouteTableError as error:
+            _refuse(error)
     examples = record(catalog, piece, training, memory, budget=budget)
     candidate = distill(examples)
-    if candidate.manifest.contract != piece.manifest.contract:
-        raise ValueError("the consolidated piece must keep the replaced contract")
     update = catalog.replace(((piece, candidate),), memory, issuers, max_cases=max_cases,
                              budget=budget, sampler=sampler)
-    retired = (piece,) if update.accepted and not update.catalog.dependents(piece) else ()
+    retired = (piece,) if update.accepted and kernel.is_unasked(update.catalog._table, number) else ()
     return Consolidation(update, candidate, len(examples), retired)

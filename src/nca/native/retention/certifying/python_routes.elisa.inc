@@ -58,6 +58,10 @@ error RouteTableError:
     Limits
     # No number of cases is known to show so small a loss rate, or there are none left to decide with.
     Gate
+    # The plan of this route doesn't ask the piece that training cases are to show.
+    Unused(route: i64)
+    # The gate may still draw the training case at this place.
+    Undrawn(case: i64)
     # Python has the error to raise.
     Interrupted
 
@@ -273,6 +277,23 @@ def copy_routes(kept: KeptRoutes&) -> KeptRoutes can[Memory.Allocate, Abort.Pani
 def routes_asking(kept: KeptRoutes&, experts: view[i64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
     asked: darray[ExpertNumber] = [ExpertNumber{number: expert} for expert in experts]
     [route.number for route in RouteTables::asking(&kept.state, asked[:])]
+
+# Whether training cases of these routes show what an expert does.
+def check_training(kept: KeptRoutes&, expert: i64, routes: view[u8], ends: view[i64]) -> void error[RouteTableError] can[Memory.Allocate, Abort.Panic]:
+    numbers: darray[RouteNumber] =
+        names: darray[sview] = try PythonRoutes::names_of(PackedNames{text: routes, ends: ends})
+        [get RouteTables::named(&kept.state, name) else raise RouteTableError.Route(-1) for name in names]
+    if RouteTables::not_asking(&kept.state, ExpertNumber{number: expert}, numbers[:]) is route:
+        raise RouteTableError.Unused(route.number)
+
+# Whether a gate has done with all training cases for what is to take an expert's place.
+def check_undrawn(kept: KeptRoutes&, gate: KeptGate&, expert: i64, cases: view[u8], ends: view[i64]) -> void error[RouteTableError] can[Memory.Allocate, Abort.Panic]:
+    names: darray[sview] = try PythonRoutes::names_of(PackedNames{text: cases, ends: ends})
+    if RouteTables::undrawn(&kept.state, &gate.state, ExpertNumber{number: expert}, names[:]) is place:
+        raise RouteTableError.Undrawn(place.i64())
+
+def is_unasked(kept: KeptRoutes&, expert: i64) -> bool can[Memory.Allocate, Abort.Panic]:
+    RouteTables::is_unasked(&kept.state, ExpertNumber{number: expert})
 
 # The experts that any route may ask.
 def route_experts(kept: KeptRoutes&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:

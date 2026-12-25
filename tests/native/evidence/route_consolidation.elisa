@@ -1,0 +1,274 @@
+"""
+A program without Python that lets one expert take the place of a composite piece in two routes, made from what the piece did. It
+exits with the number of the first check that fails.
+
+A value is one byte, a whole number. The piece doubles a number and adds one. The route `Whole` adds one before the piece and one
+after it, so that it gives 2x + 4 for x; `Side` asks the piece alone, and `Other` doesn't ask it. Cases are named by a letter, "a" for
+0.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "../../../src/nca/native/public/routes/route_consolidation.elisa"
+include "../../../src/nca/native/public/planning/composed_plans.elisa"
+
+const Numbers: usize = 6
+const Cases: sview[Numbers] = ["a", "b", "c", "d", "e", "f"]
+
+const Names: sview[3] = ["example.whole", "example.side", "example.other"]
+
+const Doubles: ExpertNumber = ExpertNumber{number: 0}
+const AddsOne: ExpertNumber = ExpertNumber{number: 1}
+const Begins: ExpertNumber = ExpertNumber{number: 2}
+const Ends: ExpertNumber = ExpertNumber{number: 3}
+# What the program makes from the examples: a line through two of them, and one that errs.
+const Compact: ExpertNumber = ExpertNumber{number: 4}
+const Wrong: ExpertNumber = ExpertNumber{number: 5}
+const Piece: ExpertNumber = ExpertNumber{number: 6}
+
+const Whole: RouteNumber = RouteNumber{number: 0}
+const Side: RouteNumber = RouteNumber{number: 1}
+const Other: RouteNumber = RouteNumber{number: 2}
+
+struct Line:
+    slope: i64
+    start: i64
+
+struct Plans:
+    whole: Kernels::PlanNumber
+    side: Kernels::PlanNumber
+    other: Kernels::PlanNumber
+
+def outcome(expert: ExpertNumber, line: Line, value: i64) -> i64:
+    if expert.number == Doubles.number:
+        2 * value
+    elif expert.number == Compact.number:
+        line.slope * value + line.start
+    else:
+        0 if expert.number == Wrong.number else value + 1
+
+handler static Sums(line: Line) for OwnExperts:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]], authority: Authority) -> OwnAnswer:
+        OwnAnswer.Value([outcome(expert, line, inputs[0][0].i64()).u8()], 1.0)
+
+handler static LetterCases() for RouteExamples:
+    def given(route: RouteNumber, case: sview) -> darray[darray[u8]]?:
+        number: i64 = case[0].i64() - 97
+        return null if number >= Numbers.i64()
+        [[number.u8()]]
+    def judged(route: RouteNumber, case: sview, answer: view[u8]) -> bool:
+        number: i64 = case[0].i64() - 97
+        answer[0].i64() == (2 * number + 4 if route.number == Whole.number else (2 * number + 1 if route.number == Side.number else number + 1))
+
+handler static Unchanging() for ExpertContents:
+    def content(expert: ExpertNumber) -> darray[u8]:
+        [1]
+
+def own(kernel: mutable Kernel&, identity: sview, input: sview, output: sview) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    try (Kernels::install_own(kernel, Kernels::OwnExpert{identity: identity, version: "1", inputs: [input], output: output, effects: []}) can Global{Read,Write})
+
+# A plan that asks experts one after another, each about what the one before gave.
+def chained(kernel: mutable Kernel&, experts: view[ExpertNumber], types: view[sview]) -> Kernels::PlanNumber error[StepError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    places: i64[3] = [0, 1, 2]
+    steps: mutable darray[Kernels::PlanStep] = [Kernels::PlanStep{kind: Kernels::StepKind.Required(0), inputs: places[0:0], output: types[0]}]
+    steps.extend([Kernels::PlanStep{kind: Kernels::StepKind.Expert(expert), inputs: places[place:place + 1], output: types[place + 1]} for place, expert in experts.enumerate()])
+    try (ComposedPlans::plan(kernel, types[0:1], steps[:]) can Global{Read,Write})
+
+def installed(kernel: mutable Kernel&) -> Plans error[KernelError, StepError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    can Global{Read,Write}:
+        _ = |kernel|
+            _ = try own(kernel, "example.doubles", "example.next", "example.half")
+            _ = try own(kernel, "example.adds-one", "example.half", "example.middle")
+            _ = try own(kernel, "example.begins", "example.number", "example.next")
+            _ = try own(kernel, "example.ends", "example.middle", "example.result")
+            _ = try own(kernel, "example.compact", "example.next", "example.middle")
+            _ = try own(kernel, "example.wrong", "example.next", "example.middle")
+        _ = |kernel|
+            inside: ExpertNumber[2] = [Doubles, AddsOne]
+            types: sview[3] = ["example.next", "example.half", "example.middle"]
+            plan: Kernels::PlanNumber = try chained(kernel, inside[:], types[:])
+            _ = try Kernels::install_plan(kernel, plan, Kernels::PlanExpert{identity: "example.piece", version: "1", inputs: ["example.next"], output: "example.middle", allowed: Allowance{calls: 5}})
+        whole: Kernels::PlanNumber = |kernel|
+            asked: ExpertNumber[3] = [Begins, Piece, Ends]
+            types: sview[4] = ["example.number", "example.next", "example.middle", "example.result"]
+            try chained(kernel, asked[:], types[:])
+        side: Kernels::PlanNumber = try ComposedPlans::of_expert(kernel, Piece)
+        return Plans{whole: whole, side: side, other: try ComposedPlans::of_expert(kernel, Begins)}
+
+# A store with an object for each route, whose reference is the route's name, and what an issuer attests: that every case was right.
+def attested() -> PackageStore error[PackageStoreError, AttestationError, CanonicalValueError] can[Abort.Panic, Memory.Allocate]:
+    store: mutable PackageStore = PackageStores::empty()
+    for name in Names |store|:
+        manifest: ObjectManifest =
+            signature: ManifestContract = ManifestContract{inputs: ["example.number"], output: "example.result", slots: []}
+            costs: ObjectCosts = ObjectCosts{cost: ObjectNumber.Real(1.0), calls: [], expected: null}
+            ObjectManifest{identity: name, version: "1", contract: ObjectContract{signature: signature, relevant: []}, costs: costs, effects: [], witness: null}
+        arguments: darray[CanonicalField] = []
+        _ = try PackageStores::put(&store, PackageObject.Expert(ExpertObject{manifest: manifest, entry: "example:expert", arguments: try CanonicalValues::object(arguments[:]), weights: null, size: 0, dependencies: [], accounts_inside: false}))
+    for route in 0..<3.usize() |store|:
+        outcomes: darray[RecordOutcome] = [RecordOutcome{record: case, right: true} for case in Cases]
+        name: darray[u8] = PackageStores::reference(&store, route)
+        _ = try PackageStores::put(&store, PackageObject.Claim(Attestations::named(try Attestations::retained_evaluation(name[:].sview(), outcomes[:]), Trusted[0])))
+    store
+
+const Trusted: sview[1] = ["example.issuer"]
+
+def table_of(kernel: Kernel&, store: PackageStore&, plans: Plans) -> PlanRouteTable error[PlanRouteError] can[Memory.Allocate, Abort.Panic]:
+    names: darray[darray[u8]] = [PackageStores::reference(store, route) for route in 0..<3.usize()]
+    number: sview[1] = ["example.number"]
+    next: sview[1] = ["example.next"]
+    routes: PlanRoute[3] = [
+        PlanRoute{name: names[0][:].sview(), inputs: number[:], output: "example.result", plan: plans.whole},
+        PlanRoute{name: names[1][:].sview(), inputs: next[:], output: "example.middle", plan: plans.side},
+        PlanRoute{name: names[2][:].sview(), inputs: number[:], output: "example.next", plan: plans.other}]
+    can ExpertContents with Unchanging():
+        return try PlanRoutes::table(kernel, store, TrustedIssuers.Named(Trusted[:]), routes[:])
+
+def recorded(table: PlanRouteTable&, kernel: Kernel&, training: view[TrainingCases], calls: i64, piece: ExpertNumber = Piece) -> darray[Kernels::ExpertCall] error[ConsolidationError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        can OwnExperts with Sums(Line{slope: 0, start: 0}):
+            can RouteExamples with LetterCases():
+                return try PieceConsolidation::recorded(table, kernel, piece, training, Allowance{calls: calls})
+
+def recorded_beside(table: PlanRouteTable&, kernel: Kernel&, gate: SampledGate&, training: view[TrainingCases]) -> darray[Kernels::ExpertCall] error[ConsolidationError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        can OwnExperts with Sums(Line{slope: 0, start: 0}):
+            can RouteExamples with LetterCases():
+                return try PieceConsolidation::recorded_beside(table, kernel, gate, Piece, training, Allowance{calls: 10})
+
+def reason_of(reason: ConsolidationError) -> i64:
+    match reason:
+        ConsolidationError.Route(route): 100 + route
+        ConsolidationError.Unused(route): 110 + route
+        ConsolidationError.Inside(route): 120 + route
+        ConsolidationError.Slot(route): 125 + route
+        ConsolidationError.Undrawn(case): 130 + case
+        ConsolidationError.Valueless(route): 140 + route
+        ConsolidationError.Stopped(route, KernelError.Calls): 150 + route
+        ConsolidationError.Stopped(route, _): 160 + route
+
+def refusal(table: PlanRouteTable&, kernel: Kernel&, route: i64, case: sview, calls: i64) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    cases: sview[1] = [case]
+    training: TrainingCases[1] = [TrainingCases{route: RouteNumber{number: route}, cases: cases[:]}]
+    catch (recorded(table, kernel, training[:], calls) can Global{Read,Write}):
+        _: 0
+        error reason: reason_of(reason)
+
+# The line through what the piece was given and answered in the first two examples.
+def line_of(examples: view[Kernels::ExpertCall]) -> Line can[Abort.Panic]:
+    first: i64 = examples[0].inputs[0][0].i64()
+    slope: i64 = (examples[1].output[0].i64() - examples[0].output[0].i64()) / (examples[1].inputs[0][0].i64() - first)
+    Line{slope: slope, start: examples[0].output[0].i64() - slope * first}
+
+def shows(example: Kernels::ExpertCall&, given: i64, answer: i64) -> bool can[Abort.Panic]:
+    example.inputs.count == 1 and example.inputs[0].count == 1 and example.inputs[0][0].i64() == given and example.output.count == 1 and example.output[0].i64() == answer
+
+def replaced(table: mutable PlanRouteTable&, kernel: mutable Kernel&, store: PackageStore&, compact: ExpertNumber, line: Line) -> ConsolidatedPiece error[PlanRouteError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        exchange: PieceExchange = try PieceConsolidation::proposed(table, kernel, Piece, compact)
+        can ExpertContents with Unchanging():
+            can OwnExperts with Sums(line):
+                can RouteExamples with LetterCases():
+                    can RouteTrials with TrialsOfBytes(kernel, Allowance{calls: 10}, Kernels::Granted.Everything):
+                        return try PieceConsolidation::replaced(table, kernel, store, TrustedIssuers.Named(Trusted[:]), &exchange, ReplayLimits{cases: 100})
+
+def sampled(table: mutable PlanRouteTable&, kernel: mutable Kernel&, store: PackageStore&, compact: ExpertNumber, line: Line, gate: mutable SampledGate&) -> SampledConsolidation error[PlanRouteError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        exchange: PieceExchange = try PieceConsolidation::proposed(table, kernel, Piece, compact)
+        can ExpertContents with Unchanging():
+            can OwnExperts with Sums(line):
+                can RouteExamples with LetterCases():
+                    can RouteTrials with TrialsOfBytes(kernel, Allowance{calls: 10}, Kernels::Granted.Everything):
+                        return try PieceConsolidation::sampled(table, kernel, store, TrustedIssuers.Named(Trusted[:]), &exchange, gate)
+
+def shows_all(examples: view[Kernels::ExpertCall]) -> bool can[Abort.Panic]:
+    examples.len == 3 and shows(&examples[0], 2, 5) and shows(&examples[1], 3, 7) and shows(&examples[2], 5, 11)
+
+def shows_two(examples: view[Kernels::ExpertCall]) -> bool can[Abort.Panic]:
+    examples.len == 2 and shows(&examples[0], 4, 5) and shows(&examples[1], 3, 4)
+
+# The piece is asked 2 and 3 in `Whole` and 5 in `Side`, and answers 5, 7 and 11.
+def shows_the_piece(kernel: Kernel&, store: PackageStore&, plans: Plans) -> i32 error[ConsolidationError, PlanRouteError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    training: TrainingCases[2] = [TrainingCases{route: Whole, cases: Cases[1:3]}, TrainingCases{route: Side, cases: Cases[5:6]}]
+    can Global{Read,Write}:
+        table: PlanRouteTable = try table_of(kernel, store, plans)
+        return 1 if not shows_all((try recorded(&table, kernel, training[:], 10))[:])
+        return 2 if (try recorded(&table, kernel, training[0:0], 10)).count != 0
+        return 3 if refusal(&table, kernel, 3, "a", 10) != 103 or refusal(&table, kernel, -1, "a", 10) != 99
+        return 4 if refusal(&table, kernel, Other.number, "a", 10) != 112
+        return 5 if refusal(&table, kernel, Side.number, "z", 10) != 141
+        return 6 if refusal(&table, kernel, Whole.number, "a", 1) != 150
+        # An expert of the program's own shows what it does as a composite does.
+        single: TrainingCases[2] = [TrainingCases{route: Other, cases: Cases[4:5]}, TrainingCases{route: Whole, cases: Cases[3:4]}]
+        return 0 if shows_two((try recorded(&table, kernel, single[:], 10, Begins))[:]) else 7
+
+def gives_way(done: ConsolidatedPiece, routes: usize) -> bool:
+    done.change.accepted and done.retired and done.change.verdicts.count == routes
+
+def changes(done: ConsolidatedPiece) -> bool:
+    done.change.accepted or done.retired
+
+# One that errs is refused and changes nothing. The line through two examples takes the piece's place in both routes.
+def replaces_the_piece(kernel: mutable Kernel&, store: PackageStore&, plans: Plans) -> i32 error[ConsolidationError, PlanRouteError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        table: mutable PlanRouteTable = try table_of(kernel, store, plans)
+        line: Line =
+            training: TrainingCases[1] = [TrainingCases{route: Whole, cases: Cases[1:3]}]
+            examples: darray[Kernels::ExpertCall] = try recorded(&table, kernel, training[:], 10)
+            line_of(examples[:])
+        return 10 if changes((try replaced(&table, kernel, store, Wrong, line))) or PlanRoutes::plan(&table, Whole).number != plans.whole.number or PlanRoutes::asking(&table, Piece).count != 2
+        return 11 if not gives_way((try replaced(&table, kernel, store, Compact, line)), 2)
+        return 12 if PlanRoutes::asking(&table, Compact).count != 2 or PlanRoutes::plan(&table, Other).number != plans.other.number
+        # Nothing asks the piece now, so there is nothing to change.
+        return 0 if gives_way((try replaced(&table, kernel, store, Compact, line)), 0) else 13
+
+def loses(done: SampledConsolidation) -> bool:
+    not done.change.accepted and not done.retired and done.change.losses.count == 2 and done.change.cases > 0
+
+def refusal_beside(table: PlanRouteTable&, kernel: Kernel&, gate: SampledGate&, cases: view[sview]) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    training: TrainingCases[1] = [TrainingCases{route: Whole, cases: cases}]
+    catch (recorded_beside(table, kernel, gate, training[:]) can Global{Read,Write}):
+        _: 0
+        error reason: reason_of(reason)
+
+# Only cases that the gate has drawn show what the piece does, in whichever route it still has them.
+def replaces_by_a_gate(kernel: mutable Kernel&, store: PackageStore&, plans: Plans) -> i32 error[ConsolidationError, PlanRouteError, SampledGateError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        table: mutable PlanRouteTable = try table_of(kernel, store, plans)
+        gate: mutable SampledGate = try SampledGates::opened(SampledTerms{tolerance: 0.7, risk: 0.9, most: 100}, 7)
+        return 20 if not loses((try sampled(&table, kernel, store, Wrong, Line{slope: 0, start: 0}, &gate)))
+        side: darray[u8] = PackageStores::reference(store, Side.number.usize())
+        whole: darray[u8] = PackageStores::reference(store, Whole.number.usize())
+        waiting: darray[sview] = SampledGates::unused(&gate, side[:].sview())
+        return 21 if waiting.count == 0
+        return 22 if refusal_beside(&table, kernel, &gate, waiting[0:1]) != 130
+        drawn: darray[sview] = [case for case in Cases if not (any other in waiting where other == case) and not (any other in SampledGates::unused(&gate, whole[:].sview()) where other == case)]
+        seen: TrainingCases[1] = [TrainingCases{route: Whole, cases: drawn[:]}]
+        return 23 if (try recorded_beside(&table, kernel, &gate, seen[:])).count != drawn.count
+        done: SampledConsolidation = try sampled(&table, kernel, store, Compact, Line{slope: 2, start: 1}, &gate)
+        return 0 if done.change.accepted and done.retired and PlanRoutes::asking(&table, Compact).count == 2 else 24
+
+# A piece that works inside another expert shows nothing there, since nothing can take its place.
+def says_what_is_inside(kernel: mutable Kernel&, store: PackageStore&, plans: Plans) -> i32 error[KernelError, StepError, PlanRouteError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        around: Kernels::PlanNumber = |kernel|
+            exported: ExpertNumber = try Kernels::install_plan(kernel, plans.whole, Kernels::PlanExpert{identity: "example.exported", version: "1", inputs: ["example.number"], output: "example.result", allowed: Allowance{calls: 10}})
+            try ComposedPlans::of_expert(kernel, exported)
+        table: PlanRouteTable = try table_of(kernel, store, Plans{whole: around, side: plans.side, other: plans.other})
+        return 0 if refusal(&table, kernel, Whole.number, "a", 10) == 120 else 30
+
+def first_failure(kernel: mutable Kernel&, store: PackageStore&, plans: Plans) -> i32 error[KernelError, StepError, ConsolidationError, PlanRouteError, SampledGateError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        for code in [try shows_the_piece(kernel, store, plans), try replaces_the_piece(kernel, store, plans), try replaces_by_a_gate(kernel, store, plans), try says_what_is_inside(kernel, store, plans)]:
+            return code if code != 0
+        return 0
+
+def checks() -> i32 error[KernelError, StepError, ConsolidationError, PlanRouteError, SampledGateError, PackageStoreError, AttestationError, CanonicalValueError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+        plans: Plans = try installed(&kernel)
+        store: PackageStore = try attested()
+        return try first_failure(&kernel, &store, plans)
+
+def main() -> i32 can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    catch (checks() can Global{Read,Write}):
+        failed: failed
+        error _: 99
