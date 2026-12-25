@@ -11,6 +11,8 @@ from typing import Any
 
 import pytest
 
+from nca import native
+
 
 def controls(*filters: str) -> subprocess.CompletedProcess[str]:
     root = Path(__file__).resolve().parents[2]
@@ -466,7 +468,7 @@ def test_suite_reuses_emission_with_independent_entry_instrumentation(
     shared = tmp_path / "shared"
     shared.mkdir()
     monkeypatch.setenv("_NCA_CPU_SUITE_BUILD", str(shared))
-    monkeypatch.setenv("ELISA_RUNTIME_OBJ", "runtime.o")
+    monkeypatch.setattr(native, "tools", lambda: (Path("elisac"), Path("runtime.o")))
     emissions = []
 
     def emit(directory: Path, kernel: str, source: Path, external: bool) -> None:
