@@ -14,8 +14,11 @@ FOLDERS = sorted({source.parent for source in SOURCES})
 
 
 def refusal(compiler: str, source: Path, output: Path) -> str:
-    """What the compiler says of a program that is this one file, or nothing where it compiles."""
-    done = subprocess.run([compiler, *native.compile_flags(), "-O0", "-emit", "obj", "-o", output, source], check=False,
+    """What the compiler says of a program that includes this one file, or nothing where it compiles. Functions that ask the
+    program by an effect have no code before it answers, so a file with no others needs the program's own."""
+    program = output.with_suffix(".elisa")
+    program.write_text(f'include "{source}"\n\ndef main() -> i32:\n    0\n')
+    done = subprocess.run([compiler, *native.compile_flags(), "-O0", "-emit", "obj", "-o", output, program], check=False,
                           timeout=120, env=native.object_environment(), capture_output=True, text=True)
     return "" if done.returncode == 0 else f"{source.relative_to(native.PUBLIC)}: {done.stderr[-2000:]}"
 
