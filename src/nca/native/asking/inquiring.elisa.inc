@@ -32,7 +32,7 @@ struct UnsureInquiry:
     words: mutable darray[f64] @memory
 
 # Where the asking that was served was made, which it was, and where it led.
-struct ServedAsking:
+struct FollowedAsking:
     place: i64
     asking: i64
     later: i64
@@ -82,7 +82,7 @@ effect AskerBooks:
 
 # Where an inquiry that learns notes what came of its askings.
 effect AskerRecords:
-    def noted(served: ServedAsking, before: f64, after: f64) -> void error[AskingError]
+    def noted(served: FollowedAsking, before: f64, after: f64) -> void error[AskingError]
     def judged(place: i64, chance: f64, paid: f64) -> void error[AskingError]
     def made(asking: i64) -> void error[AskingError]
 
@@ -121,7 +121,7 @@ handler static ValuedBooks(learning: AskingLearning&, worths: AskingWorths&, boo
         Promises::hold(promise, share)
 
 handler static BookedRecords(learning: mutable AskingLearning&, book: mutable AskingBook&) for AskerRecords:
-    def noted(served: ServedAsking, before: f64, after: f64) -> void error[AskingError]:
+    def noted(served: FollowedAsking, before: f64, after: f64) -> void error[AskingError]:
         try AskingBooks::note(book, served.place, served.asking, served.later, [before][:], [after][:])
 
     def judged(place: i64, chance: f64, paid: f64) -> void error[AskingError]:
@@ -233,11 +233,11 @@ module UnsureInquiries:
             found
 
         # Notes where the asking that was served led, for an asker that learns.
-        def arrive(inquiry: UnsureInquiry&, learning: mutable AskingLearning&, book: mutable AskingBook&, served: ServedAsking, chances: view[f64]) -> void error[AskingError] can[Memory.Allocate, Abort.Panic]:
+        def arrive(inquiry: UnsureInquiry&, learning: mutable AskingLearning&, book: mutable AskingBook&, served: FollowedAsking, chances: view[f64]) -> void error[AskingError] can[Memory.Allocate, Abort.Panic]:
             can AskerRecords with BookedRecords(learning, book):
                 return try arrive_by(inquiry, served, chances)
 
-        def arrive_by(inquiry: UnsureInquiry&, served: ServedAsking, chances: view[f64]) -> void error[AskingError] can[AskerRecords, Abort.Panic]:
+        def arrive_by(inquiry: UnsureInquiry&, served: FollowedAsking, chances: view[f64]) -> void error[AskingError] can[AskerRecords, Abort.Panic]:
             raise AskingError.Shape if chances.len == 0
             try AskerRecords.noted(served, inquiry.asked.before, chances[greatest(chances)])
             try AskerRecords.made(served.asking)
@@ -254,11 +254,11 @@ module UnsureInquiries:
             HeldChange{before: inquiry.asked.before, after: chances[inquiry.asked.held]}
 
         # The inquiry ended while an asking was being served, with a share had. `served` leads to the place that stands for this.
-        def end(inquiry: UnsureInquiry&, learning: mutable AskingLearning&, book: mutable AskingBook&, served: ServedAsking, paid: f64) -> void error[AskingError] can[Memory.Allocate, Abort.Panic]:
+        def end(inquiry: UnsureInquiry&, learning: mutable AskingLearning&, book: mutable AskingBook&, served: FollowedAsking, paid: f64) -> void error[AskingError] can[Memory.Allocate, Abort.Panic]:
             can AskerRecords with BookedRecords(learning, book):
                 return try end_by(inquiry, served, paid)
 
-        def end_by(inquiry: UnsureInquiry&, served: ServedAsking, paid: f64) -> void error[AskingError] can[AskerRecords, Abort.Panic]:
+        def end_by(inquiry: UnsureInquiry&, served: FollowedAsking, paid: f64) -> void error[AskingError] can[AskerRecords, Abort.Panic]:
             try AskerRecords.noted(served, inquiry.asked.before, paid)
             try AskerRecords.judged(served.later, paid, paid)
             try AskerRecords.made(served.asking)

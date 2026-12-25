@@ -10,21 +10,21 @@ def retained(source: BranchPolicy&) -> RetainedPolicy can[Memory.Allocate, Abort
     region memory(4096)
     RetainedPolicy{memory: move memory, policy: BranchPolicy{actions: darray[i64](source.actions[:]), observations: darray[i64](source.observations[:]), parents: darray[i64](source.parents[:]), values: darray[f64](source.values[:]), steps: source.steps}}
 
-def stated(host: py::Object, noisy: bool) -> ModelCaller error[ModelError]:
+def stated(host: py::Object, noisy: bool) -> ModelCaller error[ContingentError]:
     catch PythonModels::caller_of(host, noisy):
         caller: caller
-        error _: raise ModelError.Stopped
+        error _: raise ContingentError.Stopped
 
 # A model of the steps that the caller's function gives for each pair and action.
-def model(host: py::Object, states: i64, actions: i64, noisy: bool, discount: f64, leaves: view[f64]) -> ContingentModel error[ModelError] can[Memory.Allocate, Abort.Panic]:
+def model(host: py::Object, states: i64, actions: i64, noisy: bool, discount: f64, leaves: view[f64]) -> ContingentModel error[ContingentError] can[Memory.Allocate, Abort.Panic]:
     caller: ModelCaller = try stated(host, noisy)
     can PossibleSteps with SteppingInPython(caller):
         return try ContingentModels::made(ModelTerms{states: states, actions: actions, noisy: noisy, discount: discount}, leaves)
 
-def decide(model: ContingentModel&, belief: view[f64], depth: i64, budget: i64) -> BranchDecision error[ModelError] can[Memory.Allocate, Abort.Panic]:
+def decide(model: ContingentModel&, belief: view[f64], depth: i64, budget: i64) -> BranchDecision error[ContingentError] can[Memory.Allocate, Abort.Panic]:
     try ContingentModels::decide(model, belief, depth, SearchLimits{steps: budget})
 
-def retain(model: ContingentModel&, belief: view[f64], depth: i64, budget: i64) -> RetainedPolicy error[ModelError] can[Memory.Allocate, Abort.Panic]:
+def retain(model: ContingentModel&, belief: view[f64], depth: i64, budget: i64) -> RetainedPolicy error[ContingentError] can[Memory.Allocate, Abort.Panic]:
     plan: BranchPolicy = try ContingentModels::plan(model, belief, depth, SearchLimits{steps: budget})
     retained(&plan)
 
@@ -32,10 +32,10 @@ def decision(policy: RetainedPolicy&) -> BranchDecision can[Abort.Panic]:
     BranchDecision{action: policy.policy.actions[0], worth: policy.policy.values[0], steps: policy.policy.steps}
 
 # Ends the list `branches` with the plan as a tree of the caller's class.
-def tree(policy: RetainedPolicy&, make: py::Object, actions: py::Object, observations: py::Object, nothing: py::Object, branches: py::Object) -> void error[ModelError] can[Abort.Panic]:
+def tree(policy: RetainedPolicy&, make: py::Object, actions: py::Object, observations: py::Object, nothing: py::Object, branches: py::Object) -> void error[ContingentError] can[Abort.Panic]:
     catch PythonPlans::tree(&policy.policy, make, actions, observations, nothing, branches):
         _: return
-        error _: raise ModelError.Stopped
+        error _: raise ContingentError.Stopped
 
 def actions_after(policy: RetainedPolicy&, observations: view[i64], ends: view[i64], selected: mutable view[i64]) -> void error[BranchError] can[Abort.Panic]:
     try BranchSearch::actions_after(&policy.policy, observations, ends, selected)

@@ -63,27 +63,27 @@ module CreditInterface:
             Success
 
         # The cases that rows of numbers describe.
-        def read_cases(cases: mutable CaseTable&, places: view[i64], values: view[i64], proposals: view[i64], ends: view[i64]) -> void error[CreditError] can[Memory.Allocate, Abort.Panic]:
+        def read_cases(cases: mutable WrittenCases&, places: view[i64], values: view[i64], proposals: view[i64], ends: view[i64]) -> void error[CreditError] can[Memory.Allocate, Abort.Panic]:
             raise CreditError.Malformed if places.len != values.len or places.len != ends.len or (ends[ends.len - 1] if ends.len > 0 else 0) != proposals.len.i64()
             for case, end in ends.enumerate() |cases|:
                 raise CreditError.Malformed if end < (ends[case - 1] if case > 0 else 0) or end > proposals.len.i64() or end % 3 != 0
                 Cases::add(cases, places[case], values[case], proposals[(ends[case - 1] if case > 0 else 0):end])
 
         def learned(learner: mutable CreditLearner&, places: view[i64], values: view[i64], proposals: view[i64], ends: view[i64]) -> void error[CreditError] can[Memory.Allocate, Abort.Panic]:
-            cases: mutable CaseTable = Cases::empty()
+            cases: mutable WrittenCases = Cases::empty()
             _ = |cases|
                 try read_cases(&cases, places, values, proposals, ends)
             try CreditLearning::learn(learner, &cases)
 
         def taken(learner: mutable CreditLearner&, offered: OfferedCredit, values: view[i64], proposals: view[i64], ends: view[i64], refused: mutable view[i64]) -> i64 error[CreditError] can[Memory.Allocate, Abort.Panic]:
-            cases: mutable CaseTable = Cases::empty()
+            cases: mutable WrittenCases = Cases::empty()
             _ = |cases|
                 try read_cases(&cases, learner.cases.places[:], values, proposals, ends)
             try Taking::take(learner, offered, &cases, refused)
 
         def written(learner: CreditLearner&, place: i64, proposals: view[i64]) -> i64 error[CreditError] can[Memory.Allocate, Abort.Panic]:
             raise CreditError.Malformed if proposals.len % 3 != 0
-            cases: mutable CaseTable = Cases::empty()
+            cases: mutable WrittenCases = Cases::empty()
             _ = |cases|
                 Cases::add(&cases, place, Cases::Nothing, proposals)
                 raise CreditError.Malformed if not Cases::named(&cases, &learner.names)

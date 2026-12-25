@@ -124,7 +124,7 @@ class ContingentModel(Generic[A, O]):
         """What the kernel answers, its refusals as Python's errors."""
         try:
             return function(*arguments)
-        except self._kernel.ModelError as error:
+        except self._kernel.ContingentError as error:
             if error.variant == "Budget":
                 raise BudgetExceeded("contingent search budget exhausted") from error
             if error.variant == "Left":

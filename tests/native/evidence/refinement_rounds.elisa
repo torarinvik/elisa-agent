@@ -60,26 +60,26 @@ def settled(cases: i64, limit: f64, rounds: i64, silent: i64 = -1, able: i64 = 9
     found: RefinedRounds = try refined(&state, cases, limit, rounds)
     (found, state.refinements)
 
-def all_end(found: RefinedRounds&, end: CaseEnd, runs: i64) -> bool:
+def all_end(found: RefinedRounds&, end: RefiningEnd, runs: i64) -> bool:
     all case in found.cases where case.end == end and case.runs == runs
 
 # 0.5, 0.3 and 0.2 in the third round. The two cases with one subject refine it once in a round.
 def reaches_the_limit() -> bool error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
     three = try settled(3, 0.2, 9)
-    three.found.rounds == 3 and three.found.cases.count == 3 and all_end(&three.found, CaseEnd.Within, 3) and three.refinements == 4
+    three.found.rounds == 3 and three.found.cases.count == 3 and all_end(&three.found, RefiningEnd.Within, 3) and three.refinements == 4
 
 # The least is 0.15, in the fourth round, after which nobody can do better. With two rounds it ends at the second.
 def ends_above() -> bool error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
     least = try settled(3, 0.12, 9)
     cut = try settled(3, 0.12, 2)
-    all_end(&least.found, CaseEnd.Above, 4) and least.found.rounds == 4 and all_end(&cut.found, CaseEnd.Above, 2) and cut.refinements == 2
+    all_end(&least.found, RefiningEnd.Above, 4) and least.found.rounds == 4 and all_end(&cut.found, RefiningEnd.Above, 2) and cut.refinements == 2
 
 # One of three cases has a report missing, and one program can run a single round.
 def ends_apart() -> bool error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
     mixed = try settled(3, 0.35, 9, silent: 1)
     stopped = try settled(2, 0.2, 9, able: 1)
     nothing = try settled(0, 0.2, 9)
-    mixed.found.cases[0].end == CaseEnd.Within and mixed.found.cases[1].end == CaseEnd.Unreported and mixed.found.cases[1].runs == 1 and mixed.found.cases[2].runs == 2 and all_end(&stopped.found, CaseEnd.Stopped, 0) and stopped.found.rounds == 2 and nothing.found.rounds == 0
+    mixed.found.cases[0].end == RefiningEnd.Within and mixed.found.cases[1].end == RefiningEnd.Unreported and mixed.found.cases[1].runs == 1 and mixed.found.cases[2].runs == 2 and all_end(&stopped.found, RefiningEnd.Stopped, 0) and stopped.found.rounds == 2 and nothing.found.rounds == 0
 
 def refuses(limit: f64, rounds: i64) -> bool can[Memory.Allocate, Abort.Panic]:
     catch settled(1, limit, rounds):

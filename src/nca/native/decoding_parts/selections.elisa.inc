@@ -18,7 +18,7 @@ const enum ColumnSearch of u8:
     Table
     Scan
 
-module Columns:
+module SelectionColumns:
     private:
         # Below this many classes, or lookups, preparing costs more than it saves.
         const Worthwhile: usize = 16
@@ -75,16 +75,16 @@ module SelectedSequence:
     public:
         # Test support without imposing a fixed range on alphabet symbols.
         def in_alphabet(alphabet: view[i64], selected: view[i64]) -> bool can[Memory.Allocate, Abort.Panic]:
-            columns: SymbolColumns = Columns::prepared(alphabet, selected.len)
-            all symbol in selected where Columns::column(&columns, symbol) >= 0
+            columns: SymbolColumns = SelectionColumns::prepared(alphabet, selected.len)
+            all symbol in selected where SelectionColumns::column(&columns, symbol) >= 0
 
         # Log product of the selected sequence, preserving position order. Not a number where a sum loses precision.
         def log_weight(log_probs: view[f64], alphabet: view[i64], selected: view[i64]) -> f64 can[Memory.Allocate, Abort.Panic]:
             total, failed =
-                columns: SymbolColumns = Columns::prepared(alphabet, selected.len)
+                columns: SymbolColumns = SelectionColumns::prepared(alphabet, selected.len)
                 for k, symbol in selected.enumerate() |total: f64 = 0.0, failed: bool = false| -> (total, failed):
                     reading: f64 =
-                        column: i64 = Columns::column(&columns, symbol)
+                        column: i64 = SelectionColumns::column(&columns, symbol)
                         return UNREACHABLE if column < 0
                         log_probs[(k * alphabet.len).i64() + column]
                     return UNREACHABLE if reading == UNREACHABLE
@@ -98,13 +98,13 @@ module SelectedSequence:
         def accepted(log_probs: view[f64], alphabet: view[i64], selected: view[i64]) -> f64? can[Memory.Allocate, Abort.Panic]:
             return null if not matrix_shape(log_probs.len.i64(), selected.len.i64(), alphabet.len.i64())
             pending, total, zero, failed =
-                columns: SymbolColumns = Columns::prepared(alphabet, selected.len)
+                columns: SymbolColumns = SelectionColumns::prepared(alphabet, selected.len)
                 for k, arity in selected.enumerate() |pending: i64 = 1, total: f64 = 0.0, zero: bool = false, failed: bool = false| -> (pending, total, zero, failed):
                     # Bound pending by the remaining symbols before adding this arity.
                     return null if pending == 0 or arity < 0 or arity > selected.len.i64() - k.i64() - pending
                     pending <- pending - 1 + arity
                     reading: f64 =
-                        column: i64 = Columns::column(&columns, arity)
+                        column: i64 = SelectionColumns::column(&columns, arity)
                         return null if column < 0
                         log_probs[(k * alphabet.len).i64() + column]
                     if reading == UNREACHABLE:

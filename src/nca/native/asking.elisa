@@ -11,13 +11,13 @@ def open_askings(bands: i64) -> AskingBook error[AskerError] can[Memory.Allocate
         error reason: raise PythonAskers::stated(reason)
 
 def note_askings(book: mutable AskingBook&, caller: py::Object, place: py::Object, asking: py::Object, later: py::Object, before: view[f64], after: view[f64]) -> void error[AskerError] can[Memory.Allocate, Abort.Panic]:
-    served: ServedAsking = try PythonAskers::served(caller, place, asking, later)
+    served: FollowedAsking = try PythonAskers::served(caller, place, asking, later)
     catch AskingBooks::note(book, served.place, served.asking, served.later, before, after):
         _: return
         error reason: raise PythonAskers::stated(reason)
 
 def restore_askings(book: mutable AskingBook&, caller: py::Object, place: py::Object, asking: py::Object, later: py::Object, table: view[f64]) -> void error[AskerError] can[Memory.Allocate, Abort.Panic]:
-    served: ServedAsking = try PythonAskers::served(caller, place, asking, later)
+    served: FollowedAsking = try PythonAskers::served(caller, place, asking, later)
     catch AskingBooks::restore(book, served.place, served.asking, served.later, table):
         _: return
         error reason: raise PythonAskers::stated(reason)

@@ -20,7 +20,7 @@ struct TermReader:
     # The arities decided last, empty where nothing could be decided.
     arities: mutable darray[i64]
 
-module Readings:
+module TermReadings:
     private:
         def width_of(rule: ReadingRule&) -> i64:
             rule.class_arities.count.i64()

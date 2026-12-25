@@ -9,11 +9,11 @@ extern fabs(value: f64) -> f64
 
 # Action 0 pays in state 0 and costs in state 1, and action 1 the other way round. Action 2 shows the state.
 handler static Two() for PossibleSteps:
-    def steps(state: i64, action: i64) -> darray[PossibleStep] error[ModelError]:
+    def steps(state: i64, action: i64) -> darray[PossibleStep] error[ContingentError]:
         return [PossibleStep{after: state, observation: state, reward: 0.0}] if action == 2
         [PossibleStep{after: state, observation: 2, reward: 1.0 if action == state else -1.0}]
 
-def two() -> ContingentModel error[ModelError] can[Memory.Allocate, Abort.Panic]:
+def two() -> ContingentModel error[ContingentError] can[Memory.Allocate, Abort.Panic]:
     leaves: f64[2] = [0.0, 0.0]
     can PossibleSteps with Two():
         return try ContingentModels::made(ModelTerms{states: 2, actions: 3, discount: 0.9}, leaves[:])
@@ -50,7 +50,7 @@ def learned_depths() -> i32 error[HorizonError] can[Memory.Allocate, Abort.Panic
     0 if record.made == 5 and record.losses[0] == 0.25 and record.losses[1] == 0.0 else 5
 
 # Two decisions in state 0, where the reflex is wrong.
-def adaptive() -> i32 error[ModelError, HorizonError] can[Memory.Allocate, Abort.Panic]:
+def adaptive() -> i32 error[ContingentError, HorizonError] can[Memory.Allocate, Abort.Panic]:
     record: DepthRecord =
         learned: mutable LearnedDepths =
             depths: i64[3] = [0, 1, 2]
@@ -67,14 +67,14 @@ def adaptive() -> i32 error[ModelError, HorizonError] can[Memory.Allocate, Abort
     # The reflex would have lost what it costs now and later. A look one step ahead chose as well.
     0 if record.made == 2 and fabs(record.losses[0] - 2.0) < 1.0e-12 and record.losses[1] == 0.0 else 13
 
-def beliefs() -> i32 error[ModelError] can[Memory.Allocate, Abort.Panic]:
+def beliefs() -> i32 error[ContingentError] can[Memory.Allocate, Abort.Panic]:
     model: ContingentModel = try two()
     even: f64[2] = [0.5, 0.5]
     shown: darray[f64] = try ContingentModels::belief_after(&model, even[:], 2, 1)
     return 21 if shown[0] != 0.0 or shown[1] != 1.0
     catch ContingentModels::belief_after(&model, shown[:], 2, 0):
         _: 22
-        error reason: 0 if reason == ModelError.Belief else 23
+        error reason: 0 if reason == ContingentError.Belief else 23
 
 # Runs that came to a bound of 10 never answered, and those near the target did.
 def stopping() -> i32 error[PolicyError] can[Memory.Allocate, Abort.Panic]:

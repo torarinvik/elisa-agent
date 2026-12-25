@@ -61,7 +61,7 @@ module TermInterface:
                 error reason: DecodingStatus::refused(reason)
 
         def decode_many(log_weights: view[f64], row_ends: view[i64], alphabet: view[i64], statuses: mutable view[i64], log_totals: mutable view[f64], arities: mutable view[i64], shares: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic]:
-            return DecodingStatus::refused(DecodingError.Malformed) if not Columns::distinct(alphabet)
+            return DecodingStatus::refused(DecodingError.Malformed) if not SelectionColumns::distinct(alphabet)
             return Shape if FormatBatch::decoded(log_weights, row_ends, alphabet, statuses, log_totals, arities, shares) < 0
             Success
 

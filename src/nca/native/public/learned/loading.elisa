@@ -13,7 +13,7 @@ include "./experts.elisa"
 include "./objects.elisa"
 include "../internal/learned_objects.elisa"
 
-struct LoadedExperts:
+struct OpenedExperts:
     # The expert of each object that was loaded, by its number in the store.
     experts: mutable NumberMap
 
@@ -24,45 +24,45 @@ module LearnedLoading:
 
         def labels(pairs: view[CanonicalValue]) -> darray[Keyed[ValueKey]] error[LearnedObjectError] can[LearnedLoader, Abort.Panic, Memory.Allocate]:
             for pair in pairs |labels: darray[Keyed[ValueKey]] = []| -> labels:
-                both: darray[CanonicalValue] = try Spellings::halves(&pair)
+                both: darray[CanonicalValue] = try ProgramSpellings::halves(&pair)
                 labels.push(Keyed[ValueKey]{key: try keyed(both[0]), target: try keyed(both[1])})
 
         def counted(arguments: CanonicalValue&, name: sview) -> usize error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
-            value: CanonicalValue = try Spellings::field(arguments, name)
-            try Spellings::count(&value)
+            value: CanonicalValue = try ProgramSpellings::field(arguments, name)
+            try ProgramSpellings::count(&value)
 
         def reals(arguments: CanonicalValue&, name: sview) -> darray[f64] error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
-            value: CanonicalValue = try Spellings::field(arguments, name)
-            try Spellings::numbers(&value)
+            value: CanonicalValue = try ProgramSpellings::field(arguments, name)
+            try ProgramSpellings::numbers(&value)
 
         # Centers of the same length, end to end.
         def nearest(rows: view[CanonicalValue]) -> LearnedWork error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
             for row in rows |centers: darray[f64] = [], dimension: usize = 0| -> LearnedWork.Nearest(dimension, centers):
-                center: darray[f64] = try Spellings::numbers(&row)
+                center: darray[f64] = try ProgramSpellings::numbers(&row)
                 raise LearnedObjectError.Malformed if centers.count > 0 and center.count != dimension
                 centers.extend(center[:])
                 dimension <- center.count
 
         def node(value: CanonicalValue&) -> DecisionNode error[LearnedObjectError] can[LearnedLoader, Abort.Panic, Memory.Allocate]:
-            answer: NodeAnswer = NodeAnswer.Label(try keyed(try Spellings::field(value, "chosen")))
+            answer: NodeAnswer = NodeAnswer.Label(try keyed(try ProgramSpellings::field(value, "chosen")))
             children: darray[Keyed[usize]] =
-                for pair in try Spellings::items(value, "children") |children: darray[Keyed[usize]] = []| -> children:
-                    both: darray[CanonicalValue] = try Spellings::halves(&pair)
-                    children.push(Keyed[usize]{key: try keyed(both[0]), target: try Spellings::count(&both[1])})
-            feature: CanonicalValue = try Spellings::field(value, "feature")
+                for pair in try ProgramSpellings::items(value, "children") |children: darray[Keyed[usize]] = []| -> children:
+                    both: darray[CanonicalValue] = try ProgramSpellings::halves(&pair)
+                    children.push(Keyed[usize]{key: try keyed(both[0]), target: try ProgramSpellings::count(&both[1])})
+            feature: CanonicalValue = try ProgramSpellings::field(value, "feature")
             if CanonicalValues::shape(&feature) == CanonicalShape.Nothing:
                 raise LearnedObjectError.Malformed if children.count > 0
                 DecisionNode.Gives(answer)
             else:
-                DecisionNode.Asks(try Spellings::count(&feature), answer, children)
+                DecisionNode.Asks(try ProgramSpellings::count(&feature), answer, children)
 
         # The affine map whose weights stand in rows, of which the last has the offsets.
         def map(rows: view[CanonicalValue]) -> LearnedWork error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
             raise LearnedObjectError.Malformed if rows.len == 0
             weights: darray[f64] =
-                first: darray[f64] = try Spellings::numbers(&rows[0])
+                first: darray[f64] = try ProgramSpellings::numbers(&rows[0])
                 for row in rows |weights: darray[f64] = []| -> weights:
-                    numbers: darray[f64] = try Spellings::numbers(&row)
+                    numbers: darray[f64] = try ProgramSpellings::numbers(&row)
                     raise LearnedObjectError.Malformed if numbers.count != first.count
                     weights.extend(numbers[:])
             LearnedWork.Map(rows.len - 1, weights)
@@ -75,15 +75,15 @@ module LearnedLoading:
             match entry:
                 LearnedEntry.Decoder:
                     try needing(parts, 0)
-                    Learned.Applied(LearnedWork.Table(try labels((try Spellings::items(arguments, "table"))[:]), try keyed(try Spellings::field(arguments, "fallback"))))
+                    Learned.Applied(LearnedWork.Table(try labels((try ProgramSpellings::items(arguments, "table"))[:]), try keyed(try ProgramSpellings::field(arguments, "fallback"))))
                 LearnedEntry.Line:
                     try needing(parts, 0)
-                    slope: CanonicalValue = try Spellings::field(arguments, "slope")
-                    offset: CanonicalValue = try Spellings::field(arguments, "offset")
-                    Learned.Applied(LearnedWork.Line(try Spellings::number(&slope), try Spellings::number(&offset)))
+                    slope: CanonicalValue = try ProgramSpellings::field(arguments, "slope")
+                    offset: CanonicalValue = try ProgramSpellings::field(arguments, "offset")
+                    Learned.Applied(LearnedWork.Line(try ProgramSpellings::number(&slope), try ProgramSpellings::number(&offset)))
                 LearnedEntry.Map:
                     try needing(parts, 0)
-                    Learned.Applied(try map((try Spellings::items(arguments, "weights"))[:]))
+                    Learned.Applied(try map((try ProgramSpellings::items(arguments, "weights"))[:]))
                 LearnedEntry.Application:
                     raise LearnedObjectError.Malformed if parts.len < 2
                     Learned.Combined(parts[0], parts[1:].clone())
@@ -95,18 +95,18 @@ module LearnedLoading:
                     Learned.Joint(parts[0], parts[1])
                 LearnedEntry.Correction:
                     try needing(parts, 2)
-                    Learned.Corrected(parts[0], parts[1], try labels((try Spellings::items(arguments, "table"))[:]))
+                    Learned.Corrected(parts[0], parts[1], try labels((try ProgramSpellings::items(arguments, "table"))[:]))
                 LearnedEntry.Regional:
                     try needing(parts, 3)
-                    only: darray[Keyed[ExpertNumber]] = [Keyed[ExpertNumber]{key: try keyed(try Spellings::field(arguments, "key")), target: parts[2]}]
+                    only: darray[Keyed[ExpertNumber]] = [Keyed[ExpertNumber]{key: try keyed(try ProgramSpellings::field(arguments, "key")), target: parts[2]}]
                     Learned.Regional(parts[0], parts[1], only)
                 LearnedEntry.Policy:
-                    keys: darray[CanonicalValue] = try Spellings::items(arguments, "keys")
+                    keys: darray[CanonicalValue] = try ProgramSpellings::items(arguments, "keys")
                     try needing(parts, keys.count + 2)
                     regions: darray[Keyed[ExpertNumber]] = [Keyed[ExpertNumber]{key: try keyed(key), target: parts[place + 2]} for place, key in keys.enumerate()]
                     Learned.Regional(parts[0], parts[1], regions)
                 LearnedEntry.Tree:
-                    nodes: darray[DecisionNode] = [try node(&value) for value in try Spellings::items(arguments, "nodes")]
+                    nodes: darray[DecisionNode] = [try node(&value) for value in try ProgramSpellings::items(arguments, "nodes")]
                     Learned.Tree(parts.clone(), nodes)
                 _:
                     try needing(parts, 1)
@@ -116,8 +116,8 @@ module LearnedLoading:
             match entry:
                 LearnedEntry.Partition:
                     cuts: darray[f64] =
-                        boundary: CanonicalValue = try Spellings::field(arguments, "boundary")
-                        [try Spellings::number(&boundary)]
+                        boundary: CanonicalValue = try ProgramSpellings::field(arguments, "boundary")
+                        [try ProgramSpellings::number(&boundary)]
                     LearnedWork.Cuts(cuts)
                 LearnedEntry.Regions: LearnedWork.Cuts(try reals(arguments, "boundaries"))
                 LearnedEntry.Projection: LearnedWork.Projection(try reals(arguments, "direction"))
@@ -126,17 +126,17 @@ module LearnedLoading:
                     degree: usize = try counted(arguments, "degree")
                     most: usize = try counted(arguments, "max_terms")
                     LearnedWork.Products(dimension, degree, most)
-                _: try nearest((try Spellings::items(arguments, "centers"))[:])
+                _: try nearest((try ProgramSpellings::items(arguments, "centers"))[:])
 
         # That an object names the only expert of each object that it depends on.
         def only_experts(arguments: CanonicalValue&, dependencies: usize) -> void error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
             if CanonicalValues::field(arguments, "index") is index:
-                raise LearnedObjectError.Malformed if dependencies != 1 or (try Spellings::count(&index)) != 0
+                raise LearnedObjectError.Malformed if dependencies != 1 or (try ProgramSpellings::count(&index)) != 0
             elif CanonicalValues::field(arguments, "indices") is indices:
                 places: darray[CanonicalValue] = CanonicalValues::items(&indices)
                 raise LearnedObjectError.Malformed if places.count != dependencies
                 for place in places:
-                    raise LearnedObjectError.Malformed if (try Spellings::count(&place)) != 0
+                    raise LearnedObjectError.Malformed if (try ProgramSpellings::count(&place)) != 0
             else:
                 raise LearnedObjectError.Malformed if dependencies != 0
 
@@ -144,11 +144,11 @@ module LearnedLoading:
         def dependencies(store: PackageStore&, value: CanonicalValue&) -> darray[usize] error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
             references: CanonicalValue = get CanonicalValues::field(value, "dependencies") else return []
             for reference in CanonicalValues::items(&references) |objects: darray[usize] = []| -> objects:
-                characters: darray[u8] = try Spellings::characters(&reference)
+                characters: darray[u8] = try ProgramSpellings::characters(&reference)
                 objects.push(get PackageStores::find(store, characters[:].sview()) else raise LearnedObjectError.Malformed)
 
-        def load_learned(loaded: mutable LoadedExperts&, learned: mutable LearnedParts&, catalog: mutable CatalogState&, store: PackageStore&, object: usize, value: CanonicalValue&, entry: LearnedEntry) -> ExpertNumber error[LearnedObjectError] can[LearnedLoader, Abort.Panic, Memory.Allocate]:
-            arguments: CanonicalValue = try Spellings::field(value, "arguments")
+        def load_learned(loaded: mutable OpenedExperts&, learned: mutable LearnedParts&, catalog: mutable CatalogState&, store: PackageStore&, object: usize, value: CanonicalValue&, entry: LearnedEntry) -> ExpertNumber error[LearnedObjectError] can[LearnedLoader, Abort.Panic, Memory.Allocate]:
+            arguments: CanonicalValue = try ProgramSpellings::field(value, "arguments")
             expert: Learned = |loaded, learned, catalog|
                 objects: darray[usize] = try dependencies(store, value)
                 try only_experts(&arguments, objects.count)
@@ -158,7 +158,7 @@ module LearnedLoading:
                 expert: Learned = try made(entry, &arguments, parts[:])
                 try following(store, object, value, entry, &arguments, objects[:], expert)
             cost: f64 =
-                manifest: CanonicalValue = try Spellings::field(value, "manifest")
+                manifest: CanonicalValue = try ProgramSpellings::field(value, "manifest")
                 try Declarations::cost(&manifest)
             catch LearnedExperts::add(learned, catalog, expert, Price.Whole(cost)):
                 number: number
@@ -173,16 +173,16 @@ module LearnedLoading:
 
         def manifest_of(store: PackageStore&, object: usize) -> CanonicalValue error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
             value: CanonicalValue = CanonicalValue{spelling: PackageStores::encoding(store, object).clone()}
-            try Spellings::field(&value, "manifest")
+            try ProgramSpellings::field(&value, "manifest")
 
     public:
-        def nothing_loaded() -> LoadedExperts can[Memory.Allocate]:
-            LoadedExperts{experts: NumberMaps::empty()}
+        def nothing_loaded() -> OpenedExperts can[Memory.Allocate]:
+            OpenedExperts{experts: NumberMaps::empty()}
 
         # Adds the expert that an object is, with all that it is made of, each once. Those that `loaded` knows are not added
         # again. A run of it is one call at the cost that it declares, whatever happens inside. An error leaves the parts there
         # that were added before.
-        def load(loaded: mutable LoadedExperts&, learned: mutable LearnedParts&, catalog: mutable CatalogState&, store: PackageStore&, object: usize) -> ExpertNumber error[LearnedObjectError] can[LearnedLoader, Abort.Panic, Memory.Allocate]:
+        def load(loaded: mutable OpenedExperts&, learned: mutable LearnedParts&, catalog: mutable CatalogState&, store: PackageStore&, object: usize) -> ExpertNumber error[LearnedObjectError] can[LearnedLoader, Abort.Panic, Memory.Allocate]:
             raise LearnedObjectError.Unknown(object) if object >= PackageStores::count(store)
             if LearnedWorks::noted(&loaded.experts, object.i64()) is known:
                 ExpertNumber{number: known}
@@ -190,7 +190,7 @@ module LearnedLoading:
                 value: CanonicalValue = CanonicalValue{spelling: PackageStores::encoding(store, object).clone()}
                 name: darray[u8] =
                     entry: CanonicalValue = get CanonicalValues::field(&value, "entry") else raise LearnedObjectError.Unknown(object)
-                    try Spellings::characters(&entry)
+                    try ProgramSpellings::characters(&entry)
                 expert: ExpertNumber = |loaded, learned, catalog|
                     if LearnedEntries::of(name[:].sview()) is entry:
                         try load_learned(loaded, learned, catalog, store, object, &value, entry)

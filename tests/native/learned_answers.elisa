@@ -337,7 +337,7 @@ module Storing:
         # Adds the expert that a folder has under a reference.
         def loaded(learned: mutable LearnedParts&, catalog: mutable CatalogState&, state: HostState&, description: Description, reference: view[u8], store: PackageStore&, host: StoredHost&) -> ExpertNumber error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
             object: usize = get PackageStores::find(store, reference.sview()) else raise LearnedObjectError.Malformed
-            experts: mutable LoadedExperts = LearnedLoading::nothing_loaded()
+            experts: mutable OpenedExperts = LearnedLoading::nothing_loaded()
             can LearnedLoader with Loading(host, state):
                 return try LearnedLoading::load(&experts, learned, catalog, store, object)
 

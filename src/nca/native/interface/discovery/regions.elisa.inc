@@ -160,7 +160,7 @@ module RegionInterface:
             can RoutingCaller with CalledRouting(ask, context):
                 can IntervalCaller with IntervalInterface::CalledIntervals(rank, context):
                     can RegionCaller with CalledRegions(ask, context):
-                        offered: RoutedOffers = try Routing::offered(cases, given, limits)
+                        offered: RoutedOffers = try RegionRouting::offered(cases, given, limits)
                         return held(&offered.offered, routers_used(&offered)[:], boundaries_used(&offered)[:])
 
         # The measurement of each router used, and where its boundaries and its offers end.

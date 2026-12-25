@@ -54,7 +54,7 @@ module HostShelves:
                 # Only a program that has experts of its own hears this.
                 ShelfError.Denied(_): 160
 
-        def told(asked: Asked, let_go: view[i64], output: mutable view[i64], gone: mutable view[i64]) -> i32 can[Abort.Panic]:
+        def told(asked: AskedPages, let_go: view[i64], output: mutable view[i64], gone: mutable view[i64]) -> i32 can[Abort.Panic]:
             requires output.len == 3 and gone.len >= let_go.len
             output[0] <- asked.number
             output[1] <- 1 if asked.held else 0
@@ -139,7 +139,7 @@ module HostShelves:
 
         def kept(shelf: mutable HostShelf&, name: view[u8], output: mutable view[i64], gone: mutable view[i64]) -> i32 can[Abort.Panic, Memory.Allocate]:
             return Shape if output.len != 3 or gone.len.i64() < shelf.state.room or shelf.state.logged
-            asked: Asked = Shelves::kept(&shelf.state, name)
+            asked: AskedPages = Shelves::kept(&shelf.state, name)
             told(asked, shelf.state.gone[:], output, gone)
 
         def released(shelf: mutable HostShelf&, number: i64) -> i32 can[Abort.Panic, Memory.Allocate]:

@@ -63,7 +63,7 @@ def route_experts(cases: i64, given: i64, limits: view[i64], routing: py::Object
     can RoutingCaller with AskedRouting(routing):
         can IntervalCaller with AskedIntervals(fitting):
             can RegionCaller with AskedRegions(proposing):
-                made: RoutedOffers = try Routing::offered(cases, given, &wanted)
+                made: RoutedOffers = try RegionRouting::offered(cases, given, &wanted)
                 catch add_boundaries(&made, boundaries):
                     _: return routes_listed(&made)
                     error _: raise RoutingError.Stopped

@@ -154,7 +154,7 @@ def kept_in_folder(learned: LearnedParts&, store: mutable PackageStore&, host: S
 
 def loaded_from(learned: mutable LearnedParts&, catalog: mutable CatalogState&, store: PackageStore&, host: StoredHost&, reference: view[u8]) -> ExpertNumber? can[Memory.Allocate, Abort.Panic]:
     object: usize = get PackageStores::find(store, reference.sview()) else return null
-    loaded: mutable LoadedExperts = LearnedLoading::nothing_loaded()
+    loaded: mutable OpenedExperts = LearnedLoading::nothing_loaded()
     can LearnedLoader with Loading(host):
         catch LearnedLoading::load(&loaded, learned, catalog, store, object):
             expert: return expert

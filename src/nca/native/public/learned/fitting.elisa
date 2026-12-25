@@ -132,7 +132,7 @@ module LearnedFitting:
             places: darray[i64] =
                 classes: darray[i64] = LearnedCases::numbered(labels)
                 marks: darray[u8] = [1 if is_right else 0 for is_right in right]
-                catch Corrections::fitted(numbers[:], classes[:], marks[:], LearnedCases::count(numbers[:]), LearnedCases::count(classes[:]), preserving):
+                catch ProgramCorrections::fitted(numbers[:], classes[:], marks[:], LearnedCases::count(numbers[:]), LearnedCases::count(classes[:]), preserving):
                     places: places
                     error _: raise LearningError.Cases
             entries_at(places[:], numbers[:], said, labels)

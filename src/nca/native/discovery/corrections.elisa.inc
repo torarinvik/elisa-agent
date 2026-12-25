@@ -4,7 +4,7 @@ features to try together (§36.5).
 """
 include "../decoders/fitting.elisa.inc"
 
-module Corrections:
+module ProgramCorrections:
     public:
         # For each key the place at which the label came first that is right on more of its cases than the expert is, or -1.
         # `right` says on which cases the expert is. With `preserving` a key is left alone if a case that the expert is right

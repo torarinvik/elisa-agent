@@ -3,7 +3,7 @@ Learning how much each way of writing an answer is believed at each place, for p
 
 For each case the program proposes ways, each with the value that it writes. The ways that wrote the right value share one
 unit of credit, at the case's place, at the wider ones that it lies in and anywhere; belief at a place with few cases is drawn
-towards the wider ones. Places, ways, parts and values are the program's, numbered from 0. Place 0 is anywhere, and the
+towards the wider ones. TablePlaces, ways, parts and values are the program's, numbered from 0. Place 0 is anywhere, and the
 functions that name something answer its number. The numbers of values matter within one case alone.
 
 A learner may take what another believes, place by place, where this writes no case wrong that it wrote right. It can be
@@ -43,7 +43,7 @@ module CreditLearners:
 
         # Names a place that lies in others, the nearest first.
         def name_place(learner: mutable CreditLearner&, wider: view[i64]) -> i64 error[CreditLearnerError] can[Memory.Allocate, Abort.Panic]:
-            number: i64 = Places::count(&learner.names)
+            number: i64 = TablePlaces::count(&learner.names)
             raise CreditLearnerError.Numbers if any wide in wider where wide >= number
             ends: i64[1] = [wider.len.i64()]
             catch CreditLearning::add_places(learner, wider, ends[:]):
@@ -64,12 +64,12 @@ module CreditLearners:
 
         # Adds cases and shares the credit of every case held anew.
         def learn(learner: mutable CreditLearner&, cases: view[ProposedCase]) -> void error[CreditLearnerError] can[Memory.Allocate, Abort.Panic]:
-            table: CaseTable = table_of(cases)
+            table: WrittenCases = table_of(cases)
             try CreditLearning::learn(learner, &table) else raise CreditLearnerError.Numbers
 
         # The way whose value is believed most, by its place among those proposed, or null where none is.
         def write(learner: CreditLearner&, met: ProposedCase) -> usize? error[CreditLearnerError] can[Memory.Allocate, Abort.Panic]:
-            table: CaseTable =
+            table: WrittenCases =
                 cases: ProposedCase[1] = [met]
                 table_of(cases[:])
             raise CreditLearnerError.Numbers if not Cases::named(&table, &learner.names)
@@ -93,7 +93,7 @@ module CreditLearners:
         def take(learner: mutable CreditLearner&, table: CreditTable&, held: view[ProposedCase]) -> darray[i64] error[CreditLearnerError] can[Memory.Allocate, Abort.Panic]:
             refused: mutable darray[i64] = [0 for _ in table.seen_places]
             _ = |learner, refused|
-                cases: CaseTable = table_of(held)
+                cases: WrittenCases = table_of(held)
                 offered: OfferedCredit = OfferedCredit{places: table.seen_places[:], counts: table.counts[:], row_places: table.places[:], row_ways: table.ways[:], shares: table.shares[:]}
                 count: i64 = try Taking::take(learner, offered, &cases, refused[:]) else raise CreditLearnerError.Numbers
                 refused.resize(count.usize())
@@ -108,8 +108,8 @@ module CreditLearners:
             try CreditImage::resumed(bytes)
 
     private:
-        def table_of(cases: view[ProposedCase]) -> CaseTable can[Memory.Allocate, Abort.Panic]:
-            for one in cases |table: mutable CaseTable = Cases::empty()| -> table:
+        def table_of(cases: view[ProposedCase]) -> WrittenCases can[Memory.Allocate, Abort.Panic]:
+            for one in cases |table: mutable WrittenCases = Cases::empty()| -> table:
                 proposals: darray[i64] =
                     for way in one.ways |numbers: mutable darray[i64] = []| -> numbers:
                         numbers.extend([way.way, way.value, way.borne])

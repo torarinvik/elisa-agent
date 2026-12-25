@@ -52,7 +52,7 @@ export pymodule discovery:
     fn ask_expert
     fn number_values
     fn follow_tree = PythonExperts::followed
-    fn fit_corrections = Corrections::fitted
+    fn fit_corrections = ProgramCorrections::fitted
     fn select_expert
     fn list_subsets
     fn all_preserve = PythonProposals::all_preserve

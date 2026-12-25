@@ -54,7 +54,7 @@ struct Teaching:
     lesson: mutable Lesson
 
 # What becomes of the machine's action at a step.
-const enum Verdict of i64:
+const enum LessonVerdict of i64:
     # There is none.
     Missing = 0
     Wrong = 1
@@ -129,10 +129,10 @@ module Lessons:
             taken: i64 = standing.taken if standing.taken >= 0 else lesson.seen.count.i64() - 1
             LessonStanding{state: -1, taken: taken, wrong: standing.wrong, due: standing.due, mistakes: standing.mistakes}
 
-        def judged(lesson: Lesson&, rule: TeachingRule, choice: i64, right: i64) -> Verdict error[TeachingError] can[TeachingCaller, Abort.Panic]:
+        def judged(lesson: Lesson&, rule: TeachingRule, choice: i64, right: i64) -> LessonVerdict error[TeachingError] can[TeachingCaller, Abort.Panic]:
             action: i64 = try action_of(lesson, choice)
-            return Verdict.Missing if action == 0 or action == TeachingAnswers::Refused
-            Verdict.Good if (action == right if not rule.judging else (try ask(lesson, TeachingQuestion.Judge, choice, 0)) != 0) else Verdict.Wrong
+            return LessonVerdict.Missing if action == 0 or action == TeachingAnswers::Refused
+            LessonVerdict.Good if (action == right if not rule.judging else (try ask(lesson, TeachingQuestion.Judge, choice, 0)) != 0) else LessonVerdict.Wrong
 
         # A step of the episode, from the observation just made to an action that takes effect.
         def stepped(lesson: mutable Lesson&, machine: TaughtMachine&, rule: TeachingRule, before: LessonStanding) -> LessonStanding error[TeachingError] can[TeachingCaller, Memory.Allocate, Abort.Panic]:
@@ -142,13 +142,13 @@ module Lessons:
                 return try followed(lesson, rule, right, TeachingAnswers::Refused, before)
             state: i64 = Machines::moved(machine, before.state, lesson.seen[step])
             choice: i64 = machine.answers[state] if state >= 0 else 0
-            verdict: Verdict = try judged(lesson, rule, choice, right)
-            if verdict == Verdict.Missing or verdict == Verdict.Wrong and not rule.delayed:
-                refused: i64 = TeachingAnswers::Refused if verdict == Verdict.Missing or not rule.judging else try action_of(lesson, choice)
+            verdict: LessonVerdict = try judged(lesson, rule, choice, right)
+            if verdict == LessonVerdict.Missing or verdict == LessonVerdict.Wrong and not rule.delayed:
+                refused: i64 = TeachingAnswers::Refused if verdict == LessonVerdict.Missing or not rule.judging else try action_of(lesson, choice)
                 return try followed(lesson, rule, right, refused, before)
-            first: bool = verdict == Verdict.Wrong and before.wrong < 0
+            first: bool = verdict == LessonVerdict.Wrong and before.wrong < 0
             due: i64 = (try ask(lesson, TeachingQuestion.Delay, 0, 0)) if first else before.due
-            try acted(lesson, rule, choice, right, LessonStanding{state: state, taken: -1, wrong: step if first else before.wrong, due: due, mistakes: before.mistakes + (0 if verdict == Verdict.Good else 1)})
+            try acted(lesson, rule, choice, right, LessonStanding{state: state, taken: -1, wrong: step if first else before.wrong, due: due, mistakes: before.mistakes + (0 if verdict == LessonVerdict.Good else 1)})
 
         # Whether the evidence of a step counts: from the takeover on, or long enough before it or before the end.
         def counts(rule: TeachingRule, standing: LessonStanding, step: i64, steps: i64) -> bool:

@@ -53,7 +53,7 @@ module Votes:
             for place in 0..<inner.len.i64() |beliefs|:
                 continue if not inner[place]
                 beliefs.votes.places <- beliefs.votes.places + 1
-                group: i64 = Places::group(names, place)
+                group: i64 = TablePlaces::group(names, place)
                 known: i64 = NumberMaps::found(&beliefs.votes.groups, group, -1)
                 if known >= 0:
                     beliefs.votes.group_places[known] <- beliefs.votes.group_places[known] + 1
@@ -78,7 +78,7 @@ module Votes:
             return if not (cases > 0.0)
             beliefs.votes.voted.push(way) if not has_voted[way]
             has_voted[way] <- true
-            add_vote(&beliefs.votes, way, NumberMaps::found(&beliefs.votes.groups, Places::group(names, place), 0), share(beliefs, place, way) / cases)
+            add_vote(&beliefs.votes, way, NumberMaps::found(&beliefs.votes.groups, TablePlaces::group(names, place), 0), share(beliefs, place, way) / cases)
 
         def vote_all(beliefs: mutable Beliefs&, names: CreditNames&, inner: view[bool]) -> void can[Memory.Allocate, Abort.Panic]:
             region vote_scope:

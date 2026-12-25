@@ -80,7 +80,7 @@ module BandCursors:
         # Rows must hold log probabilities whose sum is at most one, over distinct arities.
         def opened(rows: ReadRows, slack: f64) -> CertifiedCursor error[DecodingError] can[Memory.Allocate, Abort.Panic]:
             raise DecodingError.Shape if rows.alphabet.len == 0 or rows.weights.len == 0 or rows.weights.len % rows.alphabet.len != 0
-            raise DecodingError.Malformed if not (slack > 0.0 and slack < 1.0) or not Columns::distinct(rows.alphabet) or any arity in rows.alphabet where arity < 0 or arity > BandShapes::LargestArity
+            raise DecodingError.Malformed if not (slack > 0.0 and slack < 1.0) or not SelectionColumns::distinct(rows.alphabet) or any arity in rows.alphabet where arity < 0 or arity > BandShapes::LargestArity
             raise DecodingError.Malformed if not BandShapes::probable(rows)
             reference: darray[i64] = BandShapes::reference(rows)
             shape: BandShape = BandShapes::around(rows, reference[:])

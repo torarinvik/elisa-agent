@@ -11,22 +11,22 @@ const Nothing: i64 = 2
 
 # What is behind door 0 in state 0 is good, and behind door 1 in state 1. Action 1 opens door 0 and action 2 door 1.
 handler static Doors(right: f64) for PossibleSteps:
-    def steps(state: i64, action: i64) -> darray[PossibleStep] error[ModelError]:
+    def steps(state: i64, action: i64) -> darray[PossibleStep] error[ContingentError]:
         return [PossibleStep{after: state, observation: Nothing, reward: 1.0 if action - 1 == state else -1.0}] if action != Listen
         return [PossibleStep{after: state, observation: state, reward: 0.0}] if right == 1.0
         [PossibleStep{after: state, observation: state, reward: 0.0, probability: right}, PossibleStep{after: state, observation: 1 - state, reward: 0.0, probability: 1.0 - right}]
 
 handler static Broken() for PossibleSteps:
-    def steps(state: i64, action: i64) -> darray[PossibleStep] error[ModelError]:
+    def steps(state: i64, action: i64) -> darray[PossibleStep] error[ContingentError]:
         [PossibleStep{after: 5, observation: 0, reward: 0.0}]
 
-def doors(right: f64) -> ContingentModel error[ModelError] can[Memory.Allocate, Abort.Panic]:
+def doors(right: f64) -> ContingentModel error[ContingentError] can[Memory.Allocate, Abort.Panic]:
     leaves: f64[2] = [0.0, 0.0]
     can PossibleSteps with Doors(right):
         return try ContingentModels::made(ModelTerms{states: 2, actions: 3, noisy: right < 1.0, discount: 0.8}, leaves[:])
 
 # Listens first, and then opens the door that it heard of.
-def listens(model: ContingentModel&, worth: f64) -> bool error[ModelError] can[Memory.Allocate, Abort.Panic]:
+def listens(model: ContingentModel&, worth: f64) -> bool error[ContingentError] can[Memory.Allocate, Abort.Panic]:
     belief: f64[2] = [0.5, 0.5]
     plan: BranchPolicy = try ContingentModels::plan(model, belief[:], 2, SearchLimits{})
     decision: BranchDecision = try ContingentModels::decide(model, belief[:], 2, SearchLimits{})
@@ -38,7 +38,7 @@ def listens(model: ContingentModel&, worth: f64) -> bool error[ModelError] can[M
     # The plan has no branch for a second word.
     first == Listen and left == 1 and right == 2 and (try ContingentModels::action_after(&plan, heard[:])) == null
 
-def checked() -> i32 error[ModelError] can[Memory.Allocate, Abort.Panic]:
+def checked() -> i32 error[ContingentError] can[Memory.Allocate, Abort.Panic]:
     certain: ContingentModel = try doors(1.0)
     return 1 if not (try listens(&certain, 0.8))
     noisy: ContingentModel = try doors(0.75)

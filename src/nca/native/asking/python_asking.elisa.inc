@@ -132,10 +132,10 @@ module PythonAskers:
                 error _: raise AskerError.Raised
 
         # Where an asking was made, which it was and where it led, each numbered where it was not.
-        def served(caller: py::Object, place: py::Object, asking: py::Object, later: py::Object) -> ServedAsking error[AskerError]:
+        def served(caller: py::Object, place: py::Object, asking: py::Object, later: py::Object) -> FollowedAsking error[AskerError]:
             at: i64 = try new_place(caller, place)
             taken: i64 = try new_asking(caller, asking)
-            ServedAsking{place: at, asking: taken, later: try new_place(caller, later)}
+            FollowedAsking{place: at, asking: taken, later: try new_place(caller, later)}
 
         # The numbers of sources, which the first dictionary of the caller holds.
         def sources(caller: py::Object, values: py::Object) -> darray[i64] error[AskerError] can[Memory.Allocate]:

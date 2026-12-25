@@ -168,11 +168,11 @@ def step_place(caller: py::Object, chooser: py::Object, situation: py::Object) -
 def lead(kept: mutable KeptStep&, caller: py::Object, pay: KeptPay&, chooser: py::Object, situation: py::Object, limit: i64, router: i64) -> void error[ChoiceError] can[Memory.Allocate, Abort.Panic]:
     offers: darray[WaitingOffer] = try said_offers(caller, chooser, situation)
     place: (chooser: i64, situation: i64) = try step_place(caller, chooser, situation)
-    can Promotions with PromotedInPython(caller, &pay.state):
+    can EarlierAskings with PromotedInPython(caller, &pay.state):
         try ChoiceSteps::led(&kept.state, place.chooser, place.situation, offers[:], offers.count if limit < 0 else limit.usize(), null if router < 0 else router)
 
 def following(kept: mutable KeptStep&, caller: py::Object, pay: KeptPay&) -> ChoiceTurn? error[ChoiceError] can[Memory.Allocate, Abort.Panic]:
-    can Promotions with PromotedInPython(caller, &pay.state):
+    can EarlierAskings with PromotedInPython(caller, &pay.state):
         return try ChoiceSteps::following(&kept.state)
 
 # The number of the turn that is next, or -1 where none waits. The chooser, the situation and the name of its expert go to a list.
@@ -184,7 +184,7 @@ def next_turn(kept: mutable KeptStep&, caller: py::Object, pay: KeptPay&, told: 
         error _: raise ChoiceError.Stopped
 
 def asked(kept: mutable KeptStep&, caller: py::Object, pay: KeptPay&, turn: ChoiceTurn) -> i64 error[ChoiceError] can[Memory.Allocate, Abort.Panic]:
-    can Promotions with PromotedInPython(caller, &pay.state):
+    can EarlierAskings with PromotedInPython(caller, &pay.state):
         return try ChoiceSteps::asked(&kept.state, turn)
 
 # Asks the expert of a turn. Gives the number of the asking, which is its place in the caller's list.
@@ -205,7 +205,7 @@ def promoted_askings(kept: KeptStep&) -> darray[i64] can[Memory.Allocate]:
 
 # Tells the explorings what their proposals were found worth.
 def judge_choice(kept: KeptStep&, caller: py::Object, pay: KeptPay&, paid: f64, used: bool) -> void error[ChoiceError] can[Abort.Panic]:
-    can Promotions with PromotedInPython(caller, &pay.state):
+    can EarlierAskings with PromotedInPython(caller, &pay.state):
         try ChoiceSteps::judged(&kept.state, paid, used)
 
 def open_pay() -> KeptPay can[Memory.Allocate, Abort.Panic]:

@@ -71,7 +71,7 @@ module TermEvaluations:
             state.reader.rule.order.count.i64()
 
         def place_of(state: TermEvaluation&, arity: i64) -> i64 can[Abort.Panic]:
-            Readings::place_in(state.reader.rule.order[:], arity)
+            TermReadings::place_in(state.reader.rule.order[:], arity)
 
         def alone(state: TermEvaluation&, scores: view[f64]) -> darray[i64] error[DecodingError] can[Memory.Allocate, Abort.Panic]:
             raise DecodingError.Malformed if any score in scores where score != score
@@ -166,12 +166,12 @@ module TermEvaluations:
         def opened(rule: EvaluationRule, reader: TermReader, correction: TermCorrection) -> TermEvaluation can[Memory.Allocate]:
             TermEvaluation{rule: rule, reader: reader, correction: correction, versions: [], log_rows: [], risks: []}
 
-        # What the scores say, and by the ranks where there are any, as `Readings::read` does it.
+        # What the scores say, and by the ranks where there are any, as `TermReadings::read` does it.
         def read(state: mutable TermEvaluation&, scores: view[f64], ranks: view[f64]) -> ReadTerm error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            raise DecodingError.Shape if scores.len == 0 or scores.len % state.reader.rule.class_arities.count != 0 or not Readings::ranked(ranks, scores)
+            raise DecodingError.Shape if scores.len == 0 or scores.len % state.reader.rule.class_arities.count != 0 or not TermReadings::ranked(ranks, scores)
             classes: mutable darray[i64] = [0 for _ in 0..<scores.len / state.reader.rule.class_arities.count] if state.rule.corrected else try alone(state, ranks if ranks.len > 0 else scores)
             _ = |state, classes|
-                _: bool = try Readings::read(&state.reader, scores, ranks, classes[:]) if state.rule.corrected else false
+                _: bool = try TermReadings::read(&state.reader, scores, ranks, classes[:]) if state.rule.corrected else false
             ReadTerm{classes: classes, arities: [state.reader.rule.class_arities[class_number] for class_number in classes]}
 
         # What each position is charged of the chance that the value is wrong. False where the classes form no term, or none has
@@ -240,7 +240,7 @@ extend KeptReaders:
         def evaluation(class_arities: view[i64], slack: f64, automaton: Automaton?, rule: EvaluationRule) -> KeptEvaluation error[DecodingError] can[Memory.Allocate, Abort.Panic]:
             region memory(4096)
             state: TermEvaluation =
-                reader: TermReader = try Readings::opened(try Readings::rule(class_arities, slack), try listed(automaton))
+                reader: TermReader = try TermReadings::opened(try TermReadings::rule(class_arities, slack), try listed(automaton))
                 correction: TermCorrection = try Corrections::opened(reader.rule.order[:], slack, try listed(automaton))
                 TermEvaluations::opened(rule, reader, correction)
             KeptEvaluation{memory: move memory, state: state}

@@ -1,7 +1,7 @@
 """
 Ways of writing an answer and the credit that each has at each place (THEORY §82.9–82.15).
 
-Places, ways, their parts and the slots of parts are the caller's, numbered from 0 in the order in which it names them.
+TablePlaces, ways, their parts and the slots of parts are the caller's, numbered from 0 in the order in which it names them.
 Place 0 stands for anywhere. A place lies in wider ones, the nearest first, and the widest of these is its group.
 """
 include "../planner/rows.elisa.inc"
@@ -37,7 +37,7 @@ struct CreditTable:
     counts: mutable darray[f64]
     seen: mutable NumberMap
 
-module Places:
+module TablePlaces:
     public:
         def count(names: CreditNames&) -> i64:
             names.wider.ends.count.i64()

@@ -3,7 +3,7 @@ include "./keeping.elisa.inc"
 include "../public/choosing/action_offers.elisa"
 include "../public/thinking/wonders.elisa"
 
-module Testing:
+module HypothesisTesting:
     private:
         def finite(value: f64) -> bool:
             value - value == 0.0
@@ -24,7 +24,7 @@ module Testing:
         # The place of the test that is worth most, or -1 where none is worth more than an answer now, which is right with the
         # chance `now`. Tests that would add nothing are not asked about.
         def chosen(book: HypothesisBook&, wanted: i64, tests: view[i64], now: f64) -> i64 error[TestingError] can[TestPricing, OfferWeighing, Memory.Allocate, Abort.Panic]:
-            for place, gain in Hypotheses::gains(book, wanted, tests).enumerate() |best: i64 = -1, most: f64 = now| -> best:
+            for place, gain in KeptHypotheses::gains(book, wanted, tests).enumerate() |best: i64 = -1, most: f64 = now| -> best:
                 continue if gain < 0.0
                 worth: f64 = get (try worth_of(place, (try offered(place, tests[place], now, gain)))) else continue
                 best, most <- (place.i64(), worth) if worth > most else (best, most)

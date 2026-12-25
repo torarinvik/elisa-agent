@@ -14,14 +14,14 @@ error ChoiceError:
 
 # An expert to ask before the others of its branch: its place among them, or null for none, and the program's number of the
 # proposal.
-struct Promotion:
+struct EarlierAsking:
     place: i64?
     proposal: i64 = -1
 
-effect Promotions:
+effect EarlierAskings:
     # Which of some experts of a chooser to ask first, by what each is worth when it is asked first. They stand in the order of
     # asking, and there are two at least.
-    def among(chooser: i64, offers: view[WaitingOffer], worths: view[f64]) -> Promotion error[ChoiceError]
+    def among(chooser: i64, offers: view[WaitingOffer], worths: view[f64]) -> EarlierAsking error[ChoiceError]
 
     # Whether the allowance still covers a proposal, and taking it from there.
     def covers(proposal: i64) -> bool error[ChoiceError]
@@ -42,7 +42,7 @@ struct ChoiceBranch:
     router: i64?
     first: usize
     count: usize
-    promotion: Promotion
+    promotion: EarlierAsking
     saved: f64
 
 # An expert that is next: its branch and its place among the offers of the step. `promoted` tells whether that is by a proposal.
@@ -98,13 +98,13 @@ module ChoiceSteps:
             step.offers.extend([offers[place] for place in order])
 
         # The expert to ask first, and the costs ahead that this saves.
-        def promotion(chooser: i64, offers: view[WaitingOffer]) -> (promotion: Promotion, saved: f64) error[ChoiceError] can[Promotions, Memory.Allocate, Memory.Release, Abort.Panic]:
-            return (Promotion{place: null}, 0.0) if offers.len < 2
+        def promotion(chooser: i64, offers: view[WaitingOffer]) -> (promotion: EarlierAsking, saved: f64) error[ChoiceError] can[EarlierAskings, Memory.Allocate, Memory.Release, Abort.Panic]:
+            return (EarlierAsking{place: null}, 0.0) if offers.len < 2
             region scratch(4096):
                 saved: mutable darray[f64] = [0.0 for _ in offers]
-                promotion: Promotion = |saved|
+                promotion: EarlierAsking = |saved|
                     worths: darray[f64] = worth_first(offers, saved[:])
-                    try Promotions.among(chooser, offers, worths[:])
+                    try EarlierAskings.among(chooser, offers, worths[:])
                 return (promotion, saved[get promotion.place else 0])
 
         # What each expert is worth asked first, and the costs ahead that this saves.
@@ -127,7 +127,7 @@ module ChoiceSteps:
             step.branches.push(branch)
 
         # Weighs a branch anew, now that another has spent from the allowance while it waited.
-        def again(step: mutable ChoiceStep&, branch: ChoiceBranch) -> void error[ChoiceError] can[Promotions, Memory.Allocate, Memory.Release, Abort.Panic]:
+        def again(step: mutable ChoiceStep&, branch: ChoiceBranch) -> void error[ChoiceError] can[EarlierAskings, Memory.Allocate, Memory.Release, Abort.Panic]:
             promotion, saved = try promotion(branch.chooser, step.offers[branch.first:branch.first + branch.count])
             entered(step, ChoiceBranch{chooser: branch.chooser, situation: branch.situation, chance: branch.chance, limit: branch.limit, router: branch.router, first: branch.first, count: branch.count, promotion: promotion, saved: saved})
 
@@ -174,7 +174,7 @@ module ChoiceSteps:
 
         # Lets at most `limit` experts of a chooser wait, given as they come: the first of a step, or those that a router
         # leads to that was asked.
-        def led(step: mutable ChoiceStep&, chooser: i64, situation: i64, offers: view[WaitingOffer], limit: usize, router: i64?) -> void error[ChoiceError] can[Promotions, Memory.Allocate, Memory.Release, Abort.Panic]:
+        def led(step: mutable ChoiceStep&, chooser: i64, situation: i64, offers: view[WaitingOffer], limit: usize, router: i64?) -> void error[ChoiceError] can[EarlierAskings, Memory.Allocate, Memory.Release, Abort.Panic]:
             requires (get router else 0) < step.askings.count.i64() or router == null
             first: usize = step.offers.count
             ranked(step, offers)
@@ -182,29 +182,29 @@ module ChoiceSteps:
             entered(step, ChoiceBranch{chooser: chooser, situation: situation, chance: chance_of(step.askings[:], router), limit: limit, router: router, first: first, count: offers.len, promotion: promotion, saved: saved})
 
         # The expert to ask next, or null where none waits.
-        def following(step: mutable ChoiceStep&) -> ChoiceTurn? error[ChoiceError] can[Promotions, Memory.Allocate, Memory.Release, Abort.Panic]:
+        def following(step: mutable ChoiceStep&) -> ChoiceTurn? error[ChoiceError] can[EarlierAskings, Memory.Allocate, Memory.Release, Abort.Panic]:
             while true |step|:
                 turn: OfferTurn = WaitingLines::following(&step.line)
                 return null if turn.branch < 0
                 branch: i64 = step.first.i64() + turn.branch
-                if turn.check and not try Promotions.covers(step.branches[branch].promotion.proposal):
+                if turn.check and not try EarlierAskings.covers(step.branches[branch].promotion.proposal):
                     try again(step, step.branches[branch])
                 elif not turn.check or WaitingLines::taken(&step.line, turn.branch):
                     return turn_of(branch, step.branches[branch], step.offers[:], turn)
             null
 
         # Asks the expert that was next, and gives the number of the asking. What a promotion gives up is taken now.
-        def asked(step: mutable ChoiceStep&, turn: ChoiceTurn) -> i64 error[ChoiceError] can[Promotions, Memory.Allocate, Abort.Panic]:
+        def asked(step: mutable ChoiceStep&, turn: ChoiceTurn) -> i64 error[ChoiceError] can[EarlierAskings, Memory.Allocate, Abort.Panic]:
             requires turn.branch >= 0 and turn.branch < step.branches.count.i64()
             if turn.promoted:
-                try Promotions.committed(step.branches[turn.branch].promotion.proposal)
+                try EarlierAskings.committed(step.branches[turn.branch].promotion.proposal)
             _ = |step|
                 credit: i64? = credit_of(step, turn, step.branches[turn.branch])
                 step.askings.push(ChoiceAsking{turn: turn, router: step.branches[turn.branch].router, credit: credit})
             step.askings.count.i64() - 1
 
         # Asks the next expert at once, and gives the number of the asking, or null where none waits.
-        def asked_next(step: mutable ChoiceStep&) -> i64? error[ChoiceError] can[Promotions, Memory.Allocate, Memory.Release, Abort.Panic]:
+        def asked_next(step: mutable ChoiceStep&) -> i64? error[ChoiceError] can[EarlierAskings, Memory.Allocate, Memory.Release, Abort.Panic]:
             turn: ChoiceTurn = get (try following(step)) else return null
             try asked(step, turn)
 
@@ -214,7 +214,7 @@ module ChoiceSteps:
             step.held <- asking
 
         # The step was paid a share from 0 to 1. `used` tells whether the answer that it holds was put out.
-        def judged(step: ChoiceStep&, paid: f64, used: bool) -> void error[ChoiceError] can[Promotions, Abort.Panic]:
+        def judged(step: ChoiceStep&, paid: f64, used: bool) -> void error[ChoiceError] can[EarlierAskings, Abort.Panic]:
             credit: i64? = step.askings[held].credit if step.held is held else null
             for place, promoted in step.promoted.enumerate():
-                try Promotions.paid(promoted.proposal, paid if used and on_the_way(step.promoted[:], credit, place.i64()) else 0.0, promoted.saved, promoted.cost)
+                try EarlierAskings.paid(promoted.proposal, paid if used and on_the_way(step.promoted[:], credit, place.i64()) else 0.0, promoted.saved, promoted.cost)

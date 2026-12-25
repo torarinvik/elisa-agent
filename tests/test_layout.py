@@ -191,19 +191,53 @@ LOOSE = {"caching/kept_results.elisa.inc", "decoding_parts/calibration.elisa.inc
          "learning/bounds.elisa.inc", "public/memory/uses.elisa"}
 
 
-def test_programs_see_no_loose_names() -> None:
-    """A name outside a module comes before a program's own, so nothing that `public` reaches may declare one."""
+def reached_by_programs() -> dict[str, str]:
+    """The sources that `public` reaches, by their places."""
     from nca.native import PUBLIC
 
-    native, pending, seen = PUBLIC.parent, set(PUBLIC.rglob("*.elisa")), set()
+    pending, seen = set(PUBLIC.rglob("*.elisa")), dict[Path, str]()
     while pending:
         path = pending.pop()
-        seen.add(path)
-        names = {name for name in native_includes(path.read_text()) if name.startswith(("./", "../"))}
-        pending |= {(path.parent / name).resolve() for name in names} - seen
-    loose = {path.relative_to(native).as_posix(): names for path in seen if (names := names_at_file_level(path.read_text()))}
+        seen[path] = path.read_text()
+        names = {name for name in native_includes(seen[path]) if name.startswith(("./", "../"))}
+        pending |= {(path.parent / name).resolve() for name in names} - seen.keys()
+    return {path.relative_to(PUBLIC.parent).as_posix(): source for path, source in seen.items()}
+
+
+def test_programs_see_no_loose_names() -> None:
+    """A name outside a module comes before a program's own, so nothing that `public` reaches may declare one."""
+    loose = {path: names for path, source in reached_by_programs().items() if (names := names_at_file_level(source))}
     assert {path: names for path, names in loose.items() if path not in LOOSE} == {}
     assert LOOSE <= loose.keys(), "a file without loose names needs no exception"
+
+
+def types_and_modules(source: str) -> set[str]:
+    """The names of the types, effects, handlers and modules that a source declares at file level."""
+    code = re.sub(r'"""[\s\S]*?"""', "", source)
+    return set(re.findall(r"^(?:struct|error|enum|const enum|module|effect|handler(?: static)?|permission)\s+(\w+)", code, re.MULTILINE))
+
+
+def test_types_and_modules() -> None:
+    source = """
+struct Pair layout(c):
+    left: i64
+handler static Told(count: i64) for Teller:
+const enum Kind of u8:
+    One
+module Kept:
+    public:
+        struct Inner:
+"""
+    assert types_and_modules(source) == {"Pair", "Told", "Kind", "Kept"}
+
+
+def test_programs_may_include_every_public_file() -> None:
+    """A program that includes two public files gets the names of both, and those of the sources that they reach."""
+    places: dict[str, set[str]] = {}
+    for path, source in reached_by_programs().items():
+        for name in types_and_modules(source):
+            places.setdefault(name, set()).add(path)
+    assert {name: where for name, where in places.items() if len(where) > 1} == {}
 
 
 def test_native_dependencies_stay_within_core_and_declared_learn_interfaces() -> None:

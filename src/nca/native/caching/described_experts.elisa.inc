@@ -2,7 +2,7 @@
 What is known of experts before they are loaded: how much memory each takes, and which others it may ask, by the numbers that a
 program gives them.
 """
-struct DescribedExperts:
+struct KnownExperts:
     numbers: mutable darray[i64]
     sizes: mutable darray[i64]
     needs: mutable darray[darray[i64]]
@@ -15,11 +15,11 @@ enum ExpertClosure:
 
 module ExpertDescriptions:
     public:
-        def none() -> DescribedExperts can[Memory.Allocate]:
-            DescribedExperts{numbers: [], sizes: [], needs: [], places: {}}
+        def none() -> KnownExperts can[Memory.Allocate]:
+            KnownExperts{numbers: [], sizes: [], needs: [], places: {}}
 
         # Takes in an expert whose number is new.
-        def add(experts: mutable DescribedExperts&, number: i64, size: i64, needs: view[i64]) -> void can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+        def add(experts: mutable KnownExperts&, number: i64, size: i64, needs: view[i64]) -> void can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             requires size >= 0
             experts.places <- experts.places.put(number, experts.numbers.count) can Global{Read,Write}
             experts.numbers.push(number)
@@ -28,7 +28,7 @@ module ExpertDescriptions:
 
         # The places of these experts and of all that they may ask, each once and before those that it asks, or the number of
         # one that is not described.
-        def closed(experts: DescribedExperts&, numbers: view[i64]) -> ExpertClosure can[Memory.Allocate, Abort.Panic]:
+        def closed(experts: KnownExperts&, numbers: view[i64]) -> ExpertClosure can[Memory.Allocate, Abort.Panic]:
             while pending.count > 0 |pending: darray[i64] = [numbers[numbers.len - 1 - back] for back in 0..<numbers.len], seen: darray[bool] = [false for _ in experts.numbers], places: darray[i64] = []| -> ExpertClosure.Places(places):
                 place: usize = |pending|
                     number: i64 = pending[pending.count - 1]

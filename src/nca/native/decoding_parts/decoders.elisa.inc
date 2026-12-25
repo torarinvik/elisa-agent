@@ -34,7 +34,7 @@ module FormatDecoder:
         def check(rows: ReadRows, length: i64) -> void error[DecodingError] can[Memory.Allocate, Abort.Panic]:
             raise DecodingError.Shape if rows.alphabet.len == 0 or rows.weights.len.i64() / SequenceRows::width(rows) != length or rows.weights.len % rows.alphabet.len != 0
             raise DecodingError.Malformed if not LogWeights::valid(rows.weights) or any arity in rows.alphabet where arity < 0
-            raise DecodingError.Malformed if not Columns::distinct(rows.alphabet)
+            raise DecodingError.Malformed if not SelectionColumns::distinct(rows.alphabet)
 
         # Null where no term of this length has any weight. The caller has checked shapes and weights.
         def decoded(weights: view[f64], alphabet: view[i64], length: i64) -> Decoding? error[DecodingError] can[Memory.Allocate, Abort.Panic]:
@@ -91,7 +91,7 @@ module AutomatonDecoder:
     public:
         # Whether the rows and the automaton belong together and hold log weights.
         def check(rows: ReadRows, automaton: Automaton) -> void error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            raise DecodingError.Malformed if not Automata::valid(automaton) or not Columns::distinct(automaton.alphabet) or any symbol in automaton.alphabet where symbol < 0
+            raise DecodingError.Malformed if not Automata::valid(automaton) or not SelectionColumns::distinct(automaton.alphabet) or any symbol in automaton.alphabet where symbol < 0
             raise DecodingError.Shape if rows.weights.len % automaton.alphabet.len != 0
             raise DecodingError.Malformed if not LogWeights::valid(rows.weights)
 
