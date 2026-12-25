@@ -74,18 +74,16 @@ module LibraryBuilds:
             words: darray[darray[u8]] = try flags(tools)
             BuildMarks::common(tools, words[:]) can Global.Read
 
-        # Plans the library of an expert, which needs no Python.
-        def expert(stage: mutable BuildStage&, tools: BuildTools&, source: sview, place: sview) -> void error[BuildError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
+        # Plans the library of an expert, which needs no Python. WORDS are those that the compiler gets for this source alone.
+        def expert(stage: mutable BuildStage&, tools: BuildTools&, source: sview, place: sview, words: view[sview]) -> void error[BuildError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
             raise BuildError.Name if not (sview_ends_with(place, ".so") or sview_ends_with(place, ".dylib"))
             raise BuildError.Place if replaces_an_input(tools, source, place)
-            try planned(stage, tools, ProductKind.Expert, ProductRequest{source: source[:].clone(), particulars: owned(["expert"][:]), places: [place[:].clone()]})
+            try planned(stage, tools, ProductKind.Expert, ProductRequest{source: source[:].clone(), particulars: owned(["expert"][:]), words: owned(words), places: [place[:].clone()]})
 
-        # Plans a kernel, an extension of a Python, beside its source. LINKS names what else it is linked with.
-        def kernel(stage: mutable BuildStage&, tools: BuildTools&, target: PythonTarget, source: sview, links: view[sview]) -> void error[BuildError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
-            particulars: mutable darray[darray[u8]] = owned(["kernel", target.program, target.suffix][:])
-            particulars.extend(owned(links))
+        # Plans a kernel, an extension of a Python, beside its source. WORDS are those that the compiler gets for this source alone.
+        def kernel(stage: mutable BuildStage&, tools: BuildTools&, target: PythonTarget, source: sview, words: view[sview]) -> void error[BuildError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
             # The compiler writes what the extension holds beside it, for programs that check types.
-            try planned(stage, tools, ProductKind.Kernel, ProductRequest{source: source[:].clone(), particulars: particulars, places: [beside(source, target.suffix), beside(source, ".pyi")]})
+            try planned(stage, tools, ProductKind.Kernel, ProductRequest{source: source[:].clone(), particulars: owned(["kernel", target.program, target.suffix][:]), words: owned(words), places: [beside(source, target.suffix), beside(source, ".pyi")]})
 
         # Makes what was planned, at most TOGETHER products at once and those of the largest sources first. When one fails or
         # this program is asked to stop, the programs that run are asked to stop too, and have ended when this answers. FAILING
@@ -241,20 +239,20 @@ module LibraryBuilds:
             match product.kind:
                 ProductKind.Kernel:
                     return null if number > 0
-                    words: mutable darray[darray[u8]] = try compiler_words(tools)
-                    words.extend([link.clone() for link in product.request.particulars[3:]])
+                    words: mutable darray[darray[u8]] = try compiler_words(tools, &product.request)
                     words.extend(owned(["-emit", "pymodule-so", "-o", library[:].sview(), source][:]))
                     BuildStep{words: words, variable: "PYTHON_BIN", value: product.request.particulars[1].clone()}
                 ProductKind.Expert:
                     return null if number > 1
                     return BuildStep{words: linker_words(tools, object[:].sview(), library[:].sview()), variable: "", value: []} if number == 1
-                    words: mutable darray[darray[u8]] = try compiler_words(tools)
+                    words: mutable darray[darray[u8]] = try compiler_words(tools, &product.request)
                     words.extend(owned(["-O2", "-emit", "obj", "-o", object[:].sview(), source][:]))
                     BuildStep{words: words, variable: "ELISA_STAGE1_PIC", value: "1"[:].clone()}
 
-        def compiler_words(tools: BuildTools&) -> darray[darray[u8]] error[BuildError] can[Memory.Allocate, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+        def compiler_words(tools: BuildTools&, request: ProductRequest&) -> darray[darray[u8]] error[BuildError] can[Memory.Allocate, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             words: mutable darray[darray[u8]] = [tools.compiler.clone()]
             words.extend(try flags(tools))
+            words.extend([word.clone() for word in request.words])
             words
 
         def linker_words(tools: BuildTools&, object: sview, library: sview) -> darray[darray[u8]] can[Memory.Allocate, Abort.Panic]:

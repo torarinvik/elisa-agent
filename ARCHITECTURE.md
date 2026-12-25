@@ -889,6 +889,12 @@ A package compiles Elisa sources of the core from two folders alone. `nca.native
 both with `-I`, so an include gives the bare file name. All other Elisa sources under `src/nca/native`
 are internal: they move and change without notice, and no package includes them.
 
+A package may also include the public Elisa sources of the packages that its distribution requires, by the package's name:
+`include "hypothetical_parts/native/part.elisa"`. The build asks the Python that it builds for which distributions these are,
+through others too, and counts those that require the core. `nca.native.compile_flags(package=NAME)` gives the same words for
+a package's native test programs. On a Mac both also link a package with Accelerate where Elisa Learn's sources are at hand,
+since its large matrix products go there. Which of its sources are public a package says in its README.
+
 - [`native/abi`](src/nca/native/abi) holds what separately built libraries must agree on:
   `expert_abi.elisa` (calls of experts, with `manifest.elisa`), `expert_requests.elisa` and
   `request_turns.elisa` (experts that ask while they work), `numeric_wire.elisa` (numbers in bytes), and

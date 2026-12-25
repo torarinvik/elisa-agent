@@ -98,13 +98,18 @@ def tools() -> tuple[Path, Path]:
     return Path(found[COMPILER]), Path(found[RUNTIME])
 
 
-def compile_flags(learn: Path | None = None) -> tuple[str, ...]:
+def compile_flags(learn: Path | None = None, package: str | None = None) -> tuple[str, ...]:
     """Flags every core kernel and native test program is compiled with.
 
     ``learn`` (default: ``ELISA_LEARN_SOURCES``) is Elisa Learn's source
     folder, searched for the includes a kernel does not find beside itself.
+    With ``package``, an installed one, the flags also find the sources of the
+    packages that its distribution requires, by their names:
+    ``include "hypothetical_parts/native/part.elisa"``. On a Mac they then name
+    the system's library that Elisa Learn's large matrix products go to.
     """
-    return tuple(_shown("flags", *_learn_words(learn)))
+    asked = [] if package is None else ["--python", sys.executable, "--package", package]
+    return tuple(_shown("flags", *_learn_words(learn), *asked))
 
 
 def _learn_words(learn: Path | None) -> list[str]:

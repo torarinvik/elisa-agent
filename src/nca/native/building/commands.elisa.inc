@@ -8,6 +8,8 @@ struct AskedPython:
     program: darray[u8]
     suffix: darray[u8]
     folders: darray[PackageFolder]
+    # For each package that was asked about, the folders in which those stand that it requires.
+    required: darray[PackageFolder]
 
 error BuildRefusal:
     # Something that a text beside the error tells, about the line of arguments or about the build.
@@ -22,8 +24,10 @@ module BuildCommands:
         # The import of memory stores of the earlier format, which links with the system's SQLite library.
         const OldStores: sview = "old_stores.elisa"
         # Writes the program, the ending of its extensions, and for each folder of each package its name and its path, with a
-        # nought after each.
-        const Question: sview = "import importlib.util, os, sys, sysconfig\ntold = [sys.executable, sysconfig.get_config_var('EXT_SUFFIX')]\nfor name in sys.argv[1:]:\n    try:\n        spec = importlib.util.find_spec(name)\n    except ModuleNotFoundError:\n        spec = None\n    for place in (spec and spec.submodule_search_locations) or ():\n        told += [name, place]\nsys.stdout.buffer.write(b''.join(os.fsencode(text) + b'\\0' for text in told))\n"
+        # nought after each. Behind them come, by the package's name after a plus, the folders in which the packages stand that
+        # its distribution requires, itself or through others. Of these only those count that require the core. A distribution
+        # has the name of its package, with hyphens.
+        const Question: sview = "import importlib.util, os, re, sys, sysconfig\nfrom importlib import metadata\ntold = [sys.executable, sysconfig.get_config_var('EXT_SUFFIX')]\ndef found(name):\n    try:\n        spec = importlib.util.find_spec(name)\n    except ModuleNotFoundError:\n        spec = None\n    return list((spec and spec.submodule_search_locations) or ())\ndef required(name):\n    try:\n        lines = [line for line in metadata.requires(name) or () if 'extra' not in line.partition(';')[2]]\n    except metadata.PackageNotFoundError:\n        lines = []\n    return [re.match(r'[\\w.-]*', line)[0].replace('-', '_') for line in lines]\nfor name in sys.argv[1:]:\n    for place in found(name):\n        told += [name, place]\n    met, left = [], required(name.partition('.')[0])\n    for one in left:\n        if one not in met and 'nca' in required(one):\n            met.append(one)\n            left += required(one)\n            for place in found(one):\n                told += ['+' + name, os.path.dirname(place)]\nsys.stdout.buffer.write(b''.join(os.fsencode(text) + b'\\0' for text in told))\n"
 
         def refuse(why: mutable darray[u8]&, parts: view[sview]) -> void error[BuildRefusal] can[Memory.Allocate]:
             why.extend(HomePrograms::joined(parts)[:])
@@ -42,11 +46,21 @@ module BuildCommands:
                 try HomePrograms::needed(why, words[:], ["asking ", python, " for its packages failed: "][:]) else raise BuildRefusal.Work
             texts: darray[sview] = HomeFiles::separated(told[:])
             raise BuildRefusal.Work if texts.count < 2
-            folders: darray[PackageFolder] = [PackageFolder{package: texts[place * 2][:].clone(), path: texts[place * 2 + 1][:].clone()} for place in 1..<texts.count / 2]
+            folders: darray[PackageFolder] = [PackageFolder{package: texts[place * 2][:].clone(), path: texts[place * 2 + 1][:].clone()} for place in 1..<texts.count / 2 if not is_required(texts[place * 2])]
+            required: darray[PackageFolder] = [PackageFolder{package: texts[place * 2][1:].clone(), path: texts[place * 2 + 1][:].clone()} for place in 1..<texts.count / 2 if is_required(texts[place * 2])]
             for package in packages:
                 if not any folder in folders where folder.package[:].sview() == package:
                     try refuse(why, ["'", package, "' is not an installed Python package"][:])
-            AskedPython{program: texts[0][:].clone(), suffix: texts[1][:].clone(), folders: folders}
+            AskedPython{program: texts[0][:].clone(), suffix: texts[1][:].clone(), folders: folders, required: required}
+
+        def is_required(name: sview) -> bool:
+            sview_starts_with(name, "+")
+
+        # The words with which a source of a package includes those of the packages that it requires, as in
+        # `include "hypothetical_parts/native/part.elisa"`.
+        def include_words[@storage](python: AskedPython& @storage, package: sview) -> darray[sview @storage] can[Memory.Allocate, Abort.Panic]:
+            for folder in python.required |words: darray[sview] = []| -> words:
+                words.extend(["-I", folder.path[:].sview()]) if folder.package[:].sview() == package
 
         # The sources that the names ask for, or all but the import of old stores.
         def chosen(why: mutable darray[u8]&, tools: BuildTools&, sources: view[NamedSource], names: view[sview]) -> darray[NamedSource] error[BuildRefusal] can[Memory.Allocate, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
@@ -74,7 +88,7 @@ module BuildCommands:
             for role in [SourceRole.Expert, SourceRole.Kernel] |stage|:
                 for source in sources |stage|:
                     if source.role == role:
-                        catch (one(&stage, tools, PythonTarget{program: python.program[:].sview(), suffix: python.suffix[:].sview()}, &source) can Global{Read,Write}):
+                        catch (one(&stage, tools, python, &source) can Global{Read,Write}):
                             _: pass
                             error reason: raise BuildRefusal.Build(reason, source.path.clone())
             _ = try made(&stage, tools, together) can Global{Read,Write}
@@ -88,21 +102,38 @@ module BuildCommands:
                 _: pass
                 error reason: raise BuildRefusal.Build(reason, failing)
 
-        def one(stage: mutable BuildStage&, tools: BuildTools&, target: PythonTarget, source: NamedSource&) -> void error[BuildError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
+        # The words that the compiler gets for this source alone.
+        def own_words[@storage](tools: BuildTools&, python: AskedPython& @storage, source: NamedSource&) -> darray[sview @storage] can[Memory.Allocate, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            return ["-l", "sqlite3"] if is_old(tools, source.path[:])
+            words: mutable darray[sview] = include_words(python, source.package[:].sview())
+            words.extend(library_words(tools)) if source.role == SourceRole.Kernel and source.package[:].sview() != Core
+            words
+
+        # The words with which a package's kernels and programs are linked with the library that Elisa Learn's large matrix products
+        # go to on a Mac. The core has none of those.
+        static if ELISA_TARGET_OS_MACOS:
+            def library_words(tools: BuildTools&) -> darray[sview] can[Memory.Allocate]:
+                ["-link", "-framework Accelerate"] if tools.learn.count > 0 else []
+        static else:
+            def library_words(_: BuildTools&) -> darray[sview] can[Memory.Allocate]:
+                []
+
+        def one(stage: mutable BuildStage&, tools: BuildTools&, python: AskedPython&, source: NamedSource&) -> void error[BuildError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
             path: sview = source.path[:].sview()
             if source.role == SourceRole.Expert:
-                try LibraryBuilds::expert(stage, tools, path, LibraryBuilds::beside(path, ".so")[:].sview()) can Global{Read,Write}
+                try LibraryBuilds::expert(stage, tools, path, LibraryBuilds::beside(path, ".so")[:].sview(), own_words(tools, python, source)[:]) can Global{Read,Write}
             else:
-                links: darray[sview] = ["-l", "sqlite3"] if is_old(tools, source.path[:]) else []
-                try LibraryBuilds::kernel(stage, tools, target, path, links[:]) can Global{Read,Write}
+                try LibraryBuilds::kernel(stage, tools, PythonTarget{program: python.program[:].sview(), suffix: python.suffix[:].sview()}, path, own_words(tools, python, source)[:]) can Global{Read,Write}
 
         def expert(tools: BuildTools&, source: sview, place: sview) -> void error[BuildRefusal] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
             stage: mutable BuildStage = LibraryBuilds::opened(StopRequests::held() can Global{Read,Write})
             defer block:
                 LibraryBuilds::closed(&stage)
-            catch (LibraryBuilds::expert(&stage, tools, source, place) can Global{Read,Write}):
-                _: pass
-                error reason: raise BuildRefusal.Build(reason, source[:].clone())
+            _ = |stage|
+                words: darray[sview] = []
+                catch (LibraryBuilds::expert(&stage, tools, source, place, words[:]) can Global{Read,Write}):
+                    _: pass
+                    error reason: raise BuildRefusal.Build(reason, source[:].clone())
             _ = try made(&stage, tools, 1) can Global{Read,Write}
             try (LibraryBuilds::settled(&stage, tools) can Global.Read) else raise BuildRefusal.Build(BuildError.Folder, place[:].clone())
 
@@ -110,9 +141,20 @@ module BuildCommands:
             BuildSteps::said(1, ["ELISA_STAGE1=", tools.compiler[:].sview(), "\n"][:]) if tools.compiler.count > 0
             BuildSteps::said(1, ["ELISA_RUNTIME_OBJ=", tools.runtime[:].sview(), "\n"][:]) if tools.runtime.count > 0
 
-        def told_flags(tools: BuildTools&) -> void error[BuildRefusal] can[Memory.Allocate, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+        # The words of every build, and those of the packages that the line names.
+        def told_flags(why: mutable darray[u8]&, tools: BuildTools&, request: BuildRequest&) -> void error[BuildRefusal] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
             for word in try LibraryBuilds::flags(tools) else raise BuildRefusal.Build(BuildError.Learn, []):
                 BuildSteps::said(1, [word[:].sview(), "\n"][:])
+            return if request.packages.count == 0
+            for word in library_words(tools):
+                BuildSteps::said(1, [word, "\n"][:])
+            python: AskedPython = try asked(why, asked_program(request), request.packages[:])
+            for package in request.packages:
+                for word in include_words(&python, package):
+                    BuildSteps::said(1, [word, "\n"][:])
+
+        def asked_program(request: BuildRequest&) -> sview:
+            request.python if request.python.len > 0 else Python
 
         # The packages whose sources a request selects from, of which there are none where it names the sources.
         def packages(request: BuildRequest&) -> darray[sview] can[Memory.Allocate]:
@@ -123,10 +165,10 @@ module BuildCommands:
             request.names.count + request.packages.count + request.sources.count > 0
 
         def packages_built(why: mutable darray[u8]&, tools: BuildTools&, request: BuildRequest&) -> void error[BuildRefusal] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
-            python: AskedPython = try asked(why, request.python if request.python.len > 0 else Python, packages(request)[:])
+            python: AskedPython = try asked(why, asked_program(request), packages(request)[:])
             sources: darray[NamedSource] = |why|
                 if request.sources.count > 0:
-                    [NamedSource{path: source[:].clone(), name: [], role: SourceRole.Kernel} for source in request.sources]
+                    [NamedSource{path: source[:].clone(), name: [], role: SourceRole.Kernel, package: []} for source in request.sources]
                 else:
                     found: darray[NamedSource] = try PackageSources::found(python.folders[:]) else raise BuildRefusal.Work
                     try chosen(why, tools, found[:], request.names[:])
@@ -137,7 +179,7 @@ module BuildCommands:
         def done(why: mutable darray[u8]&, tools: BuildTools&, request: BuildRequest&) -> void error[BuildRefusal] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
             match request.question:
                 BuildQuestion.Tools: told_tools(tools)
-                BuildQuestion.Flags: try told_flags(tools)
+                BuildQuestion.Flags: try told_flags(why, tools, request)
                 _: try building(why, tools, request) can Global{Read,Write}
 
         def building(why: mutable darray[u8]&, tools: BuildTools&, request: BuildRequest&) -> void error[BuildRefusal] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:

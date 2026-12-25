@@ -44,6 +44,52 @@ def test_builder_finds_kernels_in_an_independently_installed_package(workshop: W
     assert workshop.calls() == [] and workshop.files() == before
 
 
+def test_sources_of_required_packages_are_included_by_the_package_that_requires_them(
+        workshop: Workshop, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Of those that the distribution requires, itself or through others, the ones that require the core too."""
+    requires = {"hypothetical-parts": ("nca>=0.1", "hypothetical-tools[fast]>=2; python_version > '3'", "hypothetical-numbers", "hypothetical-checks; extra == 'dev'",
+                                       "hypothetical-absent"),
+                "hypothetical-tools": ("nca", "hypothetical-base"), "hypothetical-base": ("nca", "hypothetical-tools"), "hypothetical-numbers": (),
+                "hypothetical-checks": ("nca",)}
+    places = {}
+    for name, needs in requires.items():
+        package = name.replace("-", "_")
+        place = workshop.package.parent if name == "hypothetical-parts" else tmp_path / f"of {name}"
+        (place / package).mkdir(parents=True, exist_ok=True)
+        (place / package / "__init__.py").touch()
+        (place / f"{package}-1.dist-info").mkdir()
+        (place / f"{package}-1.dist-info/METADATA").write_text(
+            f"Metadata-Version: 2.1\nName: {name}\nVersion: 1\n" + "".join(f"Requires-Dist: {need}\n" for need in needs))
+        places[name] = str(place)
+    workshop.environment["PYTHONPATH"] = os.pathsep.join([*places.values(), workshop.environment["PYTHONPATH"]])
+    workshop.source("first.elisa", KERNEL.format("first"))
+    workshop.source("second.elisa", EXPERT.format(1))
+    assert workshop.run("--runtime", str(workshop.runtime), "--package", "hypothetical_parts").returncode == 0
+    wanted = ["-I", places["hypothetical-tools"], "-I", places["hypothetical-base"]]
+    compiled = [call for call in workshop.calls() if "cc" not in call]
+    assert [call[call.index("-emit") - len(wanted) - shift:call.index("-emit") - shift] for call, shift in zip(compiled, (1, 0))] == [wanted, wanted]
+    assert workshop.run("--source", str(workshop.package / "first.elisa")).returncode == 0
+    assert not set(places.values()) & set(workshop.calls()[0])
+    monkeypatch.setenv("PYTHONPATH", workshop.environment["PYTHONPATH"])
+    monkeypatch.delenv(native.LEARN_SOURCES, raising=False)
+    assert native.compile_flags(package="hypothetical_parts") == (*native.compile_flags(), *wanted)
+    assert native.compile_flags(package="hypothetical_numbers") == native.compile_flags()
+
+
+def test_kernels_of_packages_link_the_library_that_large_matrix_products_go_to(
+        workshop: Workshop, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    learn = learn_sources(tmp_path)
+    workshop.source("first.elisa", KERNEL.format("first"))
+    workshop.source("second.elisa", EXPERT.format(1))
+    named = ("--learn", str(learn), "--runtime", str(workshop.runtime))
+    assert workshop.run(*named, "--package", "hypothetical_parts").returncode == 0
+    wanted = ["-link", "-framework Accelerate"] if sys.platform == "darwin" else []
+    kernel, expert = (next(call for call in workshop.calls() if call[-1].endswith(name)) for name in ("first.elisa", "second.elisa"))
+    assert kernel[kernel.index("-emit") - len(wanted):kernel.index("-emit")] == wanted and "-link" not in expert
+    monkeypatch.setenv("PYTHONPATH", workshop.environment["PYTHONPATH"])
+    assert native.compile_flags(learn, "hypothetical_parts") == (*native.compile_flags(learn), *wanted)
+
+
 def test_builder_builds_kernels_and_experts_and_skips_included_parts(workshop: Workshop) -> None:
     workshop.source("kernel.elisa", 'include "./part.elisa"\n\nexport pymodule kernel:\n    fn run\n')
     workshop.source("part.elisa", "# export pymodule part:\ndef run() -> i64:\n    0\n")

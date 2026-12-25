@@ -17,8 +17,10 @@ struct InputDigest:
 # A product as far as its own request says what it is.
 struct ProductRequest:
     source: darray[u8]
-    # What it is made for, and the words that it alone is made with.
+    # What it is made for.
     particulars: darray[darray[u8]]
+    # The words that it is made with beside those of every build.
+    words: darray[darray[u8]]
     # The files that it consists of, by their paths. One that the compiler did not make is missing.
     places: darray[darray[u8]]
 
@@ -42,8 +44,13 @@ module BuildMarks:
         def inputs(tools: BuildTools&, words: view[darray[u8]], common: InputDigest?, request: ProductRequest&) -> InputDigest? can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
             text: darray[u8] =
                 shared: InputDigest = get common else return null
-                HomePrograms::joined([parts("product", [word[:].sview() for word in request.particulars][:])[:].sview(), shared.bytes[:].sview()][:])
-            included: darray[u8] = get listed(tools, words, request.source[:].sview()) else return null
+                particulars: mutable darray[sview] = [word[:].sview() for word in request.particulars]
+                particulars.extend([word[:].sview() for word in request.words])
+                HomePrograms::joined([parts("product", particulars[:])[:].sview(), shared.bytes[:].sview()][:])
+            included: darray[u8] =
+                every: mutable darray[darray[u8]] = words.clone()
+                every.extend([word.clone() for word in request.words])
+                get listed(tools, every[:], request.source[:].sview()) else return null
             digest_with(text, lines(included[:])[:])
 
         # Whether the product that is there was made from these inputs.
