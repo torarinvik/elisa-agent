@@ -54,7 +54,7 @@ struct MemoryLimits:
     entries: i64? = null
     # The share of the limits that is freed beyond them each time pages leave, below 1, so that it happens less often.
     spare: f64 = 0.0
-    # Of how many pages that left the use is recalled.
+    # Of how many pages that left the use is recalled, and how many of the latest readings and writings of pages are noted.
     recalled: i64 = 0
     # How many notes the scratchpad holds, or null for any number.
     notes: i64? = 64
@@ -270,12 +270,30 @@ module WorkingMemories:
         # Which pages leave from now on. With `Asked`, call `make_room` after each call that reads, writes or advances.
         def keep_by(memory: mutable WorkingMemory&, rule: KeepingRule) -> void:
             memory.state.rule <- rule
+            memory.state.guards.clear()
 
-        # Lets pages leave by the program's own scores until the rest is within the limits.
+        # Tries a rule beside a fixed one, such as a rule that the program learned: it decides which pages leave only while it
+        # would have missed fewer than the fixed one (THEORY §85.5), and both are followed from now on. The misses of one step
+        # fade over about `window` steps.
+        def guard_by(memory: mutable WorkingMemory&, rule: KeepingRule, fixed: KeepingRule = KeepingRule.Recent, window: i64 = 500) -> void can[Memory.Allocate]:
+            requires window >= 1 and fixed != KeepingRule.Asked
+            keep_by(memory, rule)
+            memory.state.guards.push(CacheGuards::over(rule, fixed, window))
+
+        # What the two rules of `guard_by` would have missed, or null where no rule is tried.
+        def misses(memory: WorkingMemory&) -> GuardedMisses? can[Abort.Panic]:
+            return null if memory.state.guards.count == 0
+            missed: f64[2] = memory.state.guards[0].misses
+            GuardedMisses{rule: missed[0], fixed: missed[1], followed: WorkingStates::trusted(&memory.state) == 0}
+
+        # Lets pages leave by the program's own scores until the rest is within the limits. A rule that is tried is also asked
+        # about the pages that would be there if it always decided.
         def make_room(memory: mutable WorkingMemory&) -> void can[PageScores, Memory.Allocate, Memory.Release, Abort.Panic]:
-            if WorkingStates::owed(&memory.state) >= 0:
-                scores: darray[f64] = PageScores.scored(pages(memory)[:], memory.state.step)
-                PageCaches::let_go_scored(&memory.state.cache, scores[:], memory.state.limits)
+            while true |memory|:
+                asked: i64 = WorkingStates::owed(&memory.state)
+                break if asked < 0
+                scores: darray[f64] = PageScores.scored(held_by(memory, asked / 2)[:], memory.state.step)
+                WorkingStates::let_go_scored(&memory.state, asked / 2, scores[:])
 
         # Whether pages have to leave and the program's rule is asked which.
         def over_full(memory: mutable WorkingMemory&) -> bool can[Memory.Allocate, Memory.Release, Abort.Panic]:
@@ -283,12 +301,26 @@ module WorkingMemories:
 
         # The pages in memory, the one touched longest ago first.
         def pages(memory: WorkingMemory&) -> darray[MemoryPage] can[Memory.Allocate, Abort.Panic]:
-            [MemoryPage{channel: page.channel.usize(), step: page.address, use: page.use} for page in WorkingStates::candidates(&memory.state, 0)]
+            held_by(memory, 0)
 
         # How a page was used, while it is in memory or its use is recalled.
         def use_of(memory: WorkingMemory&, channel: usize, step: i64) -> PageUse? can[Abort.Panic]:
             row: i64 = PageLedgers::known_row(&memory.state.cache.ledger, channel.i64(), step)
             memory.state.cache.ledger.rows[row].use if row >= 0 else null
+
+        # Whom the memory notes as the reader from now on, or nobody.
+        def read_as(memory: mutable WorkingMemory&, name: sview?) -> void can[Memory.Allocate, Abort.Panic]:
+            memory.state.log.reader <- KeyTables::entered(&memory.state.log.readers, 0, reader[:]) if name is reader else -1
+
+        # The name of a reader by its number.
+        def reader_name(memory: WorkingMemory&, reader: i64) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            requires reader >= 0 and reader < memory.state.log.readers.rows.count.i64()
+            WorkingStates::reader_name(&memory.state, reader).clone()
+
+        # The latest readings and writings of pages, the oldest first, as many as `MemoryLimits.recalled` says. Their touches are
+        # what `PageLessons::drawn` of `lessons.elisa` learns from.
+        def accesses(memory: WorkingMemory&) -> darray[MemoryAccess] can[Memory.Allocate, Abort.Panic]:
+            [access_of(WorkingStates::noted(&memory.state, place)) for place in 0..<memory.state.log.rows.count]
 
         # Fetches pages together that were read together. No partners turn it off.
         def fetch_ahead(memory: mutable WorkingMemory&, ahead: FetchingAhead) -> void:
@@ -339,6 +371,13 @@ module WorkingMemories:
                 name: sview = WorkingStates::name_of(&memory.state, number.i64()).sview() if channel is number else ""
                 raise MemoryError.Denied(RefusedAccess{store: path, channel: name, effect: effect.sview(), expert: expert})
 
+        # The pages of the memory itself, for 0, or those that a rule on trial would have kept.
+        def held_by(memory: WorkingMemory&, cache: i64) -> darray[MemoryPage] can[Memory.Allocate, Abort.Panic]:
+            [MemoryPage{channel: page.channel.usize(), step: page.address, use: page.use} for page in WorkingStates::candidates(&memory.state, cache)]
+
+        def access_of(access: PageAccess) -> MemoryAccess:
+            MemoryAccess{touch: PageTouch{step: access.step, channel: access.channel, written: access.address, wrote: access.wrote}, resident: access.resident, reader: access.reader if access.reader >= 0 else null}
+
         def effects_of[@storage](memory: WorkingMemory& @storage) -> StoreEffects @storage:
             StoreEffects{reads: memory.reads[:].sview(), writes: memory.writes[:].sview()}
 
@@ -373,6 +412,8 @@ module WorkingMemories:
             for channel, shape in memory.state.shapes.enumerate() |begun|:
                 _ = WorkingStates::add_channel(&begun.state, WorkingStates::name_of(&memory.state, channel.i64()), shape)
             begun.state.rule <- memory.state.rule
+            for guard in memory.state.guards |begun|:
+                begun.state.guards.push(CacheGuards::over(guard.shadows[0].rule, guard.shadows[1].rule, guard.window))
             begun.state.listening <- memory.state.listening
             begun.ahead <- memory.ahead
             move begun

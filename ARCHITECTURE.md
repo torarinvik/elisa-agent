@@ -907,8 +907,8 @@ are internal: they move and change without notice, and no package includes them.
   `block_libraries.elisa` has blocks in a folder that are added and never changed, with who reads them, and parts that do
   change, a stated number of each in memory (with `block_errors.elisa`). `key_indexes.elisa` finds the names whose vectors
   are nearest a query, and `joining_blocks.elisa` makes a new expert on blocks that others read.
-  `working.elisa` has working memory itself: channels by step or key, in memory or paged to a store, pins, notes and the rule by
-  which pages leave. `typed_channels.elisa` gives its channels types of the program's own, and `kernel_channels.elisa` has a
+  `working.elisa` has working memory itself: channels by step or key, in memory or paged to a store, pins, notes, the rule by
+  which pages leave, a new one tried beside a fixed one, and who read what. `typed_channels.elisa` gives its channels types of the program's own, and `kernel_channels.elisa` has a
   `Kernel` answer from what they hold and writes the answer to one.
   [`public/beliefs`](src/nca/native/public/beliefs) has beliefs that evidence revises and that go to bytes:
   `alternative_answers.elisa`, how often each alternative of an expert is right, and answers that alternatives

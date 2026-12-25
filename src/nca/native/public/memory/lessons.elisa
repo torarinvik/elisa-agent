@@ -10,13 +10,6 @@ error LessonError:
     # The log goes back in time, or on after its end.
     Time
 
-# One reading or writing of a page, which is named by its channel and the step it was written at.
-struct PageTouch:
-    step: i64
-    channel: i64
-    written: i64
-    wrote: bool
-
 struct PageLesson:
     channel: i64
     use: PageUse

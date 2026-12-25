@@ -5,6 +5,13 @@ How a page of a memory was used: its own past, which is all that a rule for keep
 # How many of a page's latest reads its use recalls.
 const RecalledReads: usize = 4
 
+# One reading or writing of a page, which is named by its channel and the step it was written at.
+struct PageTouch:
+    step: i64
+    channel: i64
+    written: i64
+    wrote: bool
+
 # A page's own past: the step it was written at, how often it was read, and its latest reads, the newest first.
 struct PageUse:
     written: i64

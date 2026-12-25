@@ -242,15 +242,27 @@ module WorkingStates:
             else:
                 [state.guards[0].shadows[cache - 1].ledger.rows[row] for row in PageLedgers::in_order(&state.guards[0].shadows[cache - 1].ledger)]
 
-        # Let pages of a cache go by the host's scores, one for each of its candidates, the highest first.
-        def scored(state: mutable WorkingState&, cache: i64, scores: view[f64]) -> void error[RootError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+        # How many pages a cache holds.
+        def held_count(state: WorkingState&, cache: i64) -> i64 can[Abort.Panic]:
             requires cache >= 0 and (cache == 0 or state.guards.count > 0)
+            state.cache.ledger.held.count if cache == 0 else state.guards[0].shadows[cache - 1].ledger.held.count
+
+        # Let pages of a cache go by the host's scores, one for each of its candidates, the highest first.
+        def let_go_scored(state: mutable WorkingState&, cache: i64, scores: view[f64]) -> void can[Memory.Allocate, Memory.Release, Abort.Panic]:
+            requires scores.len.i64() == held_count(state, cache)
             if cache == 0:
-                raise RootError.Conflict if scores.len.i64() != state.cache.ledger.held.count
                 PageCaches::let_go_scored(&state.cache, scores, state.limits)
             else:
-                raise RootError.Conflict if scores.len.i64() != state.guards[0].shadows[cache - 1].ledger.held.count
                 CacheGuards::let_go_scored(&state.guards[0].shadows[cache - 1], scores, state.limits)
+
+        # The access at a place of the log, the oldest at 0.
+        def noted(state: WorkingState&, place: usize) -> PageAccess can[Abort.Panic]:
+            requires place < state.log.rows.count
+            state.log.rows[(state.log.start + place) % state.log.rows.count]
+
+        def reader_name(state: WorkingState&, reader: i64) -> view[u8] can[Abort.Panic]:
+            row: KeyRow = state.log.readers.rows[reader]
+            state.log.readers.pool.bytes[row.first:row.first + row.count]
 
         # What a host that listens is told the last step read, each page once and in the order they were first read.
         def step_reads(state: WorkingState&) -> darray[ReadPage] can[Memory.Allocate, Abort.Panic]:
