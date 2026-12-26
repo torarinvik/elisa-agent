@@ -66,8 +66,8 @@ def test_sources_of_required_packages_are_included_by_the_package_that_requires_
     workshop.source("second.elisa", EXPERT.format(1))
     assert workshop.run("--runtime", str(workshop.runtime), "--package", "hypothetical_parts").returncode == 0
     wanted = ["-I", places["hypothetical-tools"], "-I", places["hypothetical-base"]]
-    compiled = [call for call in workshop.calls() if "cc" not in call]
-    assert [call[call.index("-emit") - len(wanted) - shift:call.index("-emit") - shift] for call, shift in zip(compiled, (1, 0))] == [wanted, wanted]
+    before = [[word for word in call[:call.index("-emit")] if word != "-O2"] for call in workshop.calls() if "cc" not in call]
+    assert [words[-len(wanted):] for words in before] == [wanted, wanted]
     assert workshop.run("--source", str(workshop.package / "first.elisa")).returncode == 0
     assert not set(places.values()) & set(workshop.calls()[0])
     monkeypatch.setenv("PYTHONPATH", workshop.environment["PYTHONPATH"])
