@@ -8,6 +8,8 @@ struct BuildStep:
     words: darray[darray[u8]]
     variable: sview
     value: darray[u8]
+    # Where the compiler keeps the objects that it made, for sources that an edit changes nothing of. Nothing for another program.
+    objects: darray[u8] = []
 
 # The programs that run. Each has a place, which another one gets once it has ended.
 struct RunningSteps:
@@ -24,6 +26,7 @@ module BuildSteps:
         const Output: sview = "written"
         const Errors: sview = "errors"
         const UsualAtMost: usize = 8
+        const KeptObjects: sview = "ELISA_STAGE1_OBJECT_CACHE_DIR"
 
         def copied(descriptor: i32, folder: view[u8], name: sview) -> void can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             text: darray[u8] = try DigestFiles::contents(HomeFiles::ended(BuildPlaces::within(folder, name)[:])[:]) else return
@@ -54,7 +57,8 @@ module BuildSteps:
         # where it cannot be started.
         def started(group: ChildGroup[Held]&, requests: StopHandling, step: BuildStep&, folder: view[u8]) -> Child? can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic]:
             arguments: darray[sview] = [word[:].sview() for word in step.words]
-            changes: darray[EnvironmentChange] = [EnvironmentChange{name: step.variable, value: step.value[:].sview()}] if step.variable.len > 0 else []
+            changes: mutable darray[EnvironmentChange] = [EnvironmentChange{name: step.variable, value: step.value[:].sview()}] if step.variable.len > 0 else []
+            changes <- changes.push(EnvironmentChange{name: KeptObjects, value: step.objects[:].sview()}) if step.objects.count > 0
             output: darray[u8] = BuildPlaces::within(folder, Output) if folder.len > 0 else []
             errors: darray[u8] = BuildPlaces::within(folder, Errors) if folder.len > 0 else []
             command: ProcessCommand = ProcessCommand{arguments: arguments[:], changes: changes[:], output: output[:].sview(), errors: errors[:].sview(), requests: requests}
