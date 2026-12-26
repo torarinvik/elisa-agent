@@ -11,9 +11,12 @@ extend IndexedPages:
         # pages, add pages and pin one. Where a shared session finds that another writer has published meanwhile, the
         # steps are tried again on what it published for as long as the store's clock stands at CLOCK.
         def session_written(session: mutable StoreSession&, clock: u64, steps: darray[ChannelStep]&, staging: usize) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            began: u64 = monotonic_microseconds() can Time.Read
             while true |session|:
                 before: StoreRoot = session.root
-                return if not (try overtaken(session, clock, steps, staging))
+                if not (try overtaken(session, clock, steps, staging)):
+                    session.writes.microseconds += (monotonic_microseconds() can Time.Read) - began
+                    return
                 try refreshed(session)
                 raise RootError.Conflict if session.clock != clock or StoreRecovery::same_root(before, session.root)
 
@@ -75,6 +78,8 @@ extend IndexedPages:
                 published: mutable SnapshotRoom = StoreSessions::room()
                 try locked_write(session, clock, steps, staging, &published)
                 return if published.entries.count == 0
+                session.writes.count += 1
+                session.writes.bytes += published.end_offset - session.end_offset + StoreRoots::DescriptorBytes.u64()
                 try held(session, StoreSessions::snapshot(&published))
 
         # Bring the session up to date and write the steps after it. The file is closed before they are published, which

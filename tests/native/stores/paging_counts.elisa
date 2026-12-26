@@ -1,0 +1,81 @@
+"""
+What a working memory counts of its store, against writes, evictions and reads whose sizes are known (see
+test_working_memories.py):
+
+    paging_counts STORE
+
+It makes STORE and exits with the number of the first check that fails.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "std:posix_file.elisa"
+include "memory/working.elisa"
+include "channel_store.elisa"
+
+const Identity: u64 = 11
+# The bytes of the page of step 0. Each later one has as many more.
+const PageBytes: i64 = 100
+const Pages: i64 = 4
+# Each write also replaces one of the file's two roots, in place.
+const RootBytes: i64 = 64
+
+def file_bytes(path: cstr) -> i64 can[Blocking.IO, Unsafe.PointerCast]:
+    stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else return -1
+    defer block:
+        _ = fclose(stream)
+    ftell(stream).i64() if fseek(stream, 0, FILEIO_SEEK_END) == 0 else -1
+
+def written(memory: mutable WorkingMemory&, channel: usize) -> void error[MemoryError] can[StoreAccess, Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe.PointerCast]:
+    for step in 0..<Pages |memory|:
+        page: darray[u8] = [step.u8() for _ in 0..<PageBytes * (step + 1)]
+        try WorkingMemories::write(memory, channel, page[:])
+        _ = try WorkingMemories::advanced(memory)
+
+# Whether the page of a step comes back whole.
+def read_back(memory: mutable WorkingMemory&, channel: usize, step: i64) -> bool error[MemoryError] can[StoreAccess, Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe.PointerCast]:
+    page: darray[u8] = get (try WorkingMemories::at(memory, channel, step)) else return false
+    page.count.i64() == PageBytes * (step + 1) and (all byte in page where byte == step.u8())
+
+def writes_are(memory: WorkingMemory&, path: cstr, before: i64, count: i64) -> bool can[Blocking.IO, Unsafe.PointerCast]:
+    found: MemoryPaging = WorkingMemories::paging(memory)
+    found.disk_writes == count and found.bytes_written == file_bytes(path) - before + RootBytes * count
+
+def reads_are(memory: WorkingMemory&, count: i64, bytes: i64) -> bool:
+    found: MemoryPaging = WorkingMemories::paging(memory)
+    found.disk_reads == count and found.misses == count and found.bytes_read == bytes
+
+def counted(path: cstr) -> i32 error[MemoryError] can[StoreAccess, Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe.PointerCast]:
+    before: i64 = file_bytes(path)
+    # Room for two pages, so that the first two have left.
+    memory: mutable WorkingMemory = try WorkingMemories::opened(path, MemoryLimits{entries: 2})
+    channel: usize = try WorkingMemories::channel(&memory, "pages", null, true)
+    return 10 if not writes_are(&memory, path, before, 0) or not reads_are(&memory, 0, 0)
+    try written(&memory, channel)
+    return 11 if not writes_are(&memory, path, before, Pages) or not reads_are(&memory, 0, 0)
+    waited: u64 = WorkingMemories::paging(&memory).durable_write_microseconds
+    return 12 if waited == 0 or WorkingMemories::paging(&memory).resident_bytes != 700
+    # In memory, on disk, on disk, and in memory since the read before.
+    return 13 if not (try read_back(&memory, channel, 3)) or not reads_are(&memory, 0, 0)
+    return 14 if not (try read_back(&memory, channel, 0)) or not reads_are(&memory, 1, 100)
+    return 15 if not (try read_back(&memory, channel, 1)) or not reads_are(&memory, 2, 300)
+    return 16 if not (try read_back(&memory, channel, 0)) or not reads_are(&memory, 2, 300)
+    # Reading writes nothing. A pin is a write between two steps.
+    return 17 if not writes_are(&memory, path, before, Pages) or WorkingMemories::paging(&memory).durable_write_microseconds != waited
+    return 18 if not (try WorkingMemories::pin(&memory, channel, 0)) or not writes_are(&memory, path, before, Pages + 1)
+    return 19 if WorkingMemories::paging(&memory).durable_write_microseconds <= waited
+    # What the store refuses is no write.
+    rival: mutable WorkingMemory = try WorkingMemories::opened(path, MemoryLimits{})
+    _ = try WorkingMemories::advanced(&memory)
+    size: i64 = file_bytes(path)
+    catch WorkingMemories::advanced(&rival):
+        _: 20
+        error reason: 0 if reason == MemoryError.Conflict and writes_are(&rival, path, size, 0) else 21
+
+def main(count: i32, given: mutable void&) -> i32 can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}]:
+    return 1 if count != 2
+    path: cstr = given.cast[mutable cstr&&][1].cast[cstr]
+    can StoreAccess with StoreAccesses::Unrestricted():
+        _ = try ChannelStores::created(path, Identity, 1000000) else return 2
+        catch counted(path):
+            status: return status
+            error _: return 3

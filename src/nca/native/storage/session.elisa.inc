@@ -10,8 +10,16 @@ Its arrays keep their room and are filled again, since its memory gives nothing 
 whatever a call makes on the way lives in a region of the call: a function that may change a session takes the room for
 new arrays from the session's memory, and one that only reads it from its caller's.
 """
+include "std:elisacore_runtime_clock.elisa"
 include "./directory.elisa.inc"
 include "./channel_writes.elisa.inc"
+
+# What the session has written since it was made: how many transactions, the bytes they put in the file with its directory
+# and root, and how long their callers waited for them to be on disk.
+struct SessionWrites:
+    count: mutable i64
+    bytes: mutable u64
+    microseconds: mutable u64
 
 struct StoreSession:
     # Ends with a zero byte. An empty path names no file, so a closed session finds nothing to open.
@@ -31,6 +39,7 @@ struct StoreSession:
     channels: mutable darray[NamedChannel]
     names: mutable darray[u8]
     name_ends: mutable darray[usize]
+    writes: mutable SessionWrites
 
 # Room for a snapshot and for its channels, which whoever reads or writes them lends to a function that has a region of
 # its own for everything else.
@@ -69,7 +78,7 @@ module StoreSessions:
         def unread(path: cstr, exact: bool, budget: usize) -> StoreSession can[Memory.Allocate, Abort.Panic]:
             spelling: mutable darray[u8] = darray[u8](path[:])
             spelling <- spelling.push(0)
-            StoreSession{path: spelling, exact: exact, budget: budget, root: StoreRoot{store: 0, generation: 0, transaction: 0, offset: 0, length: 0, checksum: 0}, end_offset: 0, clock: 0, catalog: ChannelCatalog{capacity: 0, used: 0, channels: 0, fingerprint: []}, entries: [], blocks: [], channels: [], names: [], name_ends: []}
+            StoreSession{path: spelling, exact: exact, budget: budget, root: StoreRoot{store: 0, generation: 0, transaction: 0, offset: 0, length: 0, checksum: 0}, end_offset: 0, clock: 0, catalog: ChannelCatalog{capacity: 0, used: 0, channels: 0, fingerprint: []}, entries: [], blocks: [], channels: [], names: [], name_ends: [], writes: SessionWrites{count: 0, bytes: 0, microseconds: 0}}
 
         def room() -> SnapshotRoom can[Memory.Allocate]:
             SnapshotRoom{root: StoreRoot{store: 0, generation: 0, transaction: 0, offset: 0, length: 0, checksum: 0}, end_offset: 0, clock: 0, entries: [], blocks: []}
