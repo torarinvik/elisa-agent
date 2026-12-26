@@ -23,7 +23,7 @@ module BuildSteps:
         # What a program writes goes to files of these names while others run beside it.
         const Output: sview = "written"
         const Errors: sview = "errors"
-        const FastCoresAtMost: usize = 8
+        const UsualAtMost: usize = 8
 
         def copied(descriptor: i32, folder: view[u8], name: sview) -> void can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             text: darray[u8] = try DigestFiles::contents(HomeFiles::ended(BuildPlaces::within(folder, name)[:])[:]) else return
@@ -38,9 +38,10 @@ module BuildSteps:
                 break if count <= 0
                 place <- place + count.usize()
 
-        # As many as the machine has fast cores, and not so many that a large machine runs out of memory.
+        # Half as many as the machine has cores, which leaves it usable meanwhile, and not so many that a
+        # large machine runs out of memory.
         def usual_number() -> usize:
-            min(max(perf_cores(), 1).usize(), FastCoresAtMost)
+            min(max(perf_cores() / 2, 1).usize(), UsualAtMost)
 
         def none(places: usize) -> RunningSteps can[Memory.Allocate]:
             requires places > 0
