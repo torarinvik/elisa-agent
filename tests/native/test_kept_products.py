@@ -99,6 +99,16 @@ def test_other_flags_build_everything(workshop: Workshop, tmp_path: Path) -> Non
     assert rebuilt(workshop) == EVERYTHING
 
 
+def test_the_compiler_keeps_its_objects_beside_the_products(workshop: Workshop, tmp_path: Path) -> None:
+    folders = Path(f"{workshop.noted}.objects")
+    beside = {str(workshop.package / place / "__pycache__/objects") for place in ("", "experts")}
+    for wanted in (beside, {str(tmp_path / "elsewhere")}):
+        folders.write_text("")
+        assert workshop.run("--runtime", str(workshop.runtime), "--package", workshop.package.name, "--rebuild").returncode == 0
+        assert set(folders.read_text().split()) == wanted
+        workshop.environment["ELISA_STAGE1_OBJECT_CACHE_DIR"] = str(tmp_path / "elsewhere")
+
+
 def test_a_product_is_kept_only_as_it_was_built(workshop: Workshop) -> None:
     library, expert = workshop.package / f"first{SUFFIX}", workshop.package / "experts/answer.so"
     mark = workshop.package / "__pycache__" / f"{library.name}.built"

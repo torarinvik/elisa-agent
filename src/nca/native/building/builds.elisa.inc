@@ -241,13 +241,13 @@ module LibraryBuilds:
                     return null if number > 0
                     words: mutable darray[darray[u8]] = try compiler_words(tools, &product.request)
                     words.extend(owned(["-emit", "pymodule-so", "-o", library[:].sview(), source][:]))
-                    BuildStep{words: words, variable: "PYTHON_BIN", value: product.request.particulars[1].clone()}
+                    BuildStep{words: words, variable: "PYTHON_BIN", value: product.request.particulars[1].clone(), objects: BuildMarks::objects_of(product.request)}
                 ProductKind.Expert:
                     return null if number > 1
                     return BuildStep{words: linker_words(tools, object[:].sview(), library[:].sview()), variable: "", value: []} if number == 1
                     words: mutable darray[darray[u8]] = try compiler_words(tools, &product.request)
                     words.extend(owned(["-O2", "-emit", "obj", "-o", object[:].sview(), source][:]))
-                    BuildStep{words: words, variable: "ELISA_STAGE1_PIC", value: "1"[:].clone()}
+                    BuildStep{words: words, variable: "ELISA_STAGE1_PIC", value: "1"[:].clone(), objects: BuildMarks::objects_of(product.request)}
 
         def compiler_words(tools: BuildTools&, request: ProductRequest&) -> darray[darray[u8]] error[BuildError] can[Memory.Allocate, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             words: mutable darray[darray[u8]] = [tools.compiler.clone()]

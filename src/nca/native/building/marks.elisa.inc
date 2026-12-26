@@ -77,6 +77,10 @@ module BuildMarks:
             try HomeFiles::folder(HomeFiles::ended(BuildPlaces::folder_of(mark.place[:]))[:], HomeFiles::Shared)
             try HomeFiles::written(HomeFiles::ended(mark.place[:])[:], mark.digest.bytes[:], HomeFiles::Readable, FileReach.Later)
 
+        # The folder beside a product where the compiler keeps the objects of its sources, or nothing where the environment names one.
+        def objects_of(request: ProductRequest&) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            BuildPlaces::within(folder_of(request)[:], "objects") if Program::variable("ELISA_STAGE1_OBJECT_CACHE_DIR").count == 0 else []
+
         def same(left: InputDigest?, right: InputDigest?) -> bool can[Abort.Panic]:
             first: InputDigest = get left else return false
             second: InputDigest = get right else return false

@@ -22,6 +22,7 @@ note() {{ printf '%s\\n' "$@" > "$NOTED.$$"; cat "$NOTED.$$" >> "$NOTED"; }}
 first=
 [ -n "$PYTHON_BIN$ELISA_STAGE1_PIC" ] && first="python=$PYTHON_BIN pic=$ELISA_STAGE1_PIC"
 note ${{first:+"$first"}} "$@" ---
+echo "$ELISA_STAGE1_OBJECT_CACHE_DIR" >> "$NOTED.objects"
 while [ $# -gt 1 ]; do [ "$1" = -o ] && product=$2; shift; done
 printf replacement > "$product"
 name=$(basename "$1")
