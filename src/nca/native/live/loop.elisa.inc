@@ -88,13 +88,7 @@ module Live:
             routes: darray[LiveRoute] = routes_of(columns[0:columns.count], inputs, outputs)
             kept: LiveMemory? =
                 if memory is path:
-                    receipt: PageReceipt =
-                        catch IndexedPages::inspect(path, DirectoryBudget):
-                            found:
-                                found
-                            error failure:
-                                raise LoopError.Memory
-                    LiveMemory{path: owned(path), receipt: receipt, names: [darray[u8](input.name[:]) for input in inputs], limits: [(get input.retention else 0).i64() for input in inputs]}
+                    LiveMemory{path: owned(path), receipt: try receipt_at(path), names: [darray[u8](input.name[:]) for input in inputs], limits: [(get input.retention else 0).i64() for input in inputs]}
                 else:
                     null
             steps: u64 = held.receipt.clock if kept is held else 0
@@ -103,6 +97,18 @@ module Live:
             streams: darray[LiveStream] =
                 [try stream_for(route, columns[:], streaming[:], terms.stream_bytes, place) for place, route in routes.enumerate()]
             LiveLoop{streams: streams, table: LiveTable{paths: paths, columns: columns, routes: routes, terms: terms, inputs: inputs.count}, confirmed: [0 for _ in 0..<experts], paid: [0.0 for _ in 0..<experts], states: [0 for _ in 0..<(2 * routes.count)], carries: [0 for _ in 0..<answers], memory: kept, steps: steps}
+
+        # A loop at rest beside its working memory as that is now, which may have taken steps since.
+        def beside_memory(loop: mutable LiveLoop, apart: StepsApart) -> LiveLoop error[LoopError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            held: LiveMemory = get loop.memory else return loop
+            found: PageReceipt = try receipt_at((&held.path[0]).cast[cstr])
+            raise LoopError.OtherMemory if found.store != held.receipt.store
+            if apart == StepsApart.Refused:
+                raise LoopError.Behind(found.clock - loop.steps) if found.clock > loop.steps
+                raise LoopError.Lost(loop.steps - found.clock) if found.clock < loop.steps
+            loop.memory <- LiveMemory{path: held.path, receipt: found, names: held.names, limits: held.limits}
+            loop.steps <- found.clock
+            loop
 
         # How many bytes a step's answers take: every route's capacity, one after another.
         def answer_bytes(loop: LiveLoop&) -> usize can[Abort.Panic]:
@@ -163,6 +169,12 @@ module Live:
 
         const DirectoryBudget: usize = 67108864
         const StagingBudget: usize = 67108864
+
+        # The state of the store at `path`.
+        def receipt_at(path: cstr) -> PageReceipt error[LoopError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch IndexedPages::inspect(path, DirectoryBudget):
+                found: found
+                error failure: raise LoopError.Memory
 
         def checked(inputs: darray[LoopInput]&, outputs: darray[LoopOutput]&, terms: LoopTerms) -> void error[LoopError] can[Abort.Panic]:
             raise LoopError.Budget if terms.budget < 1

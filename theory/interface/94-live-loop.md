@@ -51,6 +51,12 @@ the steps `s` with `t − r_i + 1 < s ≤ t` in which it was given one: the last
 is kept. The count of steps is the store's clock, so a loop opened again on
 its store goes on from the step it stopped at.
 
+A step's entries are stored before its answer is given. Let a loop be saved
+after step `s` and its process end while the store's clock is `t`. Then
+`t ≥ s`, and the entries of the steps `s + 1, ..., t` are kept although the
+saved routes know nothing of them. A loop that goes on from both is at step
+`t` with the route states of step `s`, and `t − s` is what its host is told.
+
 The loop does not pace steps: a step ends when the host has its answers, and
 the host decides when the next begins. Whether the agent keeps up with the
 other side is therefore a measured property of a host and its experts, not a

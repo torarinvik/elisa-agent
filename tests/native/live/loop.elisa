@@ -269,6 +269,45 @@ def resuming(folder: cstr) -> i32 error[LoopError] can[Abort.Panic, Memory.Alloc
     saved.numbers[0] <- 3
     0 if refused(&saved, true) else 68
 
+# A loop saved after its second step, while its store took a third one before the process ended.
+def behind(folder: cstr, store: cstr) -> i32 error[LoopError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    walk: mutable Walk = Walk{failed: 0, loop: try opened(folder, store) can Global{Read,Write}}
+    first: u64 = AgentLoops::steps(&walk.loop)
+    walk <- try step(walk, 100, 1, -1, [5, 0, 0, 0, 0], 1, 5) can Global{Read,Write}
+    walk <- try step(walk, 101, 1, -1, [7, 0, 0, 0, 0], 1, 12) can Global{Read,Write}
+    saved: SavedLoop = try AgentLoops::saved(&walk.loop)
+    walk.loop <- try AgentLoops::resumed(&saved)
+    return 102 if AgentLoops::steps(&walk.loop) != first + 2
+    walk <- try step(walk, 103, 1, -1, [1, 0, 0, 0, 0], 1, 13) can Global{Read,Write}
+    catch AgentLoops::resumed(&saved):
+        _: return 104
+        error reason:
+            match reason:
+                LoopError.Behind(steps):
+                    return 105 if steps != 1
+                _: return 106
+    # The third step is in the store, and its answer is lost: the routes stand where they were saved.
+    walk.loop <- try AgentLoops::resumed(&saved, StepsApart.MemoryFollowed)
+    return 107 if AgentLoops::steps(&walk.loop) != first + 3
+    walk <- try step(walk, 108, 1, -1, [2, 0, 0, 0, 0], 1, 14) can Global{Read,Write}
+    return walk.failed if walk.failed != 0
+    # A loop with a thousand steps more than its store, and one of another store.
+    lost: mutable SavedLoop = try AgentLoops::saved(&walk.loop)
+    lost.numbers[1] <- lost.numbers[1] + 1000
+    return 109 if refusal(&lost, StepsApart.Refused) != 1000
+    lost.numbers[8] <- lost.numbers[8] + 1
+    0 if refusal(&lost, StepsApart.MemoryFollowed) == -1 else 110
+
+# How many steps a saved loop's store has lost, or -1 where it is the store of another.
+def refusal(saved: SavedLoop&, apart: StepsApart) -> i64 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    catch AgentLoops::resumed(saved, apart):
+        _: 0
+        error reason:
+            match reason:
+                LoopError.Lost(steps): steps.i64()
+                LoopError.OtherMemory: -1
+                _: 0
+
 # The numbers and bytes of a saved loop in a file: how many of each, and then they.
 def kept_in(path: cstr) -> SavedLoop error[LoopError] can[Abort.Panic, Memory.Allocate, Blocking.IO, Unsafe.PointerCast]:
     stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise LoopError.Folder
@@ -375,7 +414,9 @@ def started(argc: i64, argv: mutable void&) -> i32 error[LoopError] can[Abort.Pa
     if status != 0:
         status
     else:
-        try remembering(arguments[1].cast[cstr], arguments[2].cast[cstr]) can Global{Read,Write}
+        remembered = try remembering(arguments[1].cast[cstr], arguments[2].cast[cstr]) can Global{Read,Write}
+        return remembered if remembered != 0
+        try behind(arguments[1].cast[cstr], arguments[2].cast[cstr]) can Global{Read,Write}
 
 def main(argc: i64, argv: mutable void&) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     catch (started(argc, argv) can Global{Read,Write}):

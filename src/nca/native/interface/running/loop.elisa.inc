@@ -90,6 +90,9 @@ module LoopInterface:
                 LoopError.Competing(_): Configuration
                 LoopError.Folder: Folder
                 LoopError.Memory: Memory
+                LoopError.Behind(_): Memory
+                LoopError.Lost(_): Memory
+                LoopError.OtherMemory: Memory
                 LoopError.Step: Shape
                 LoopError.Version: Shape
                 LoopError.Damaged: Shape

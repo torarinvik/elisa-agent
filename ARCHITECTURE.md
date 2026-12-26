@@ -1067,6 +1067,11 @@ callers hold, and `resumed` a loop that answers the same turns with the same
 bytes. The present format is 2, which keeps the parameters installed in each
 stream; format 1, which had none, is still read. Evidence is not kept, since
 nobody judges a loop's answers and it is always nought.
+A process that is stopped may leave a store that has taken more steps than the
+loop it saved last. `resumed` then answers `LoopError.Behind(steps)`, and
+`LoopError.Lost(steps)` where the store has fewer. A host that asks for
+`StepsApart.MemoryFollowed` goes on after the store's last step instead. A
+store of another identity is `LoopError.OtherMemory`.
 
 `LoopTerms.stream_bytes` specifies private bytes per
 streaming route. Zero keeps the synchronous ABI. A positive size enables

@@ -126,9 +126,11 @@ module AgentLoops:
             saved
 
         # `Version` refuses a format newer than this one or unknown, and `Damaged` what is cut short or says what no loop
-        # says. An older format is read.
-        def resumed(saved: SavedLoop&) -> AgentLoop error[LoopError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            AgentLoop{held: try LoopCells::woken(saved.numbers[:], saved.bytes[:])}
+        # says. An older format is read. A step is in the store before it is answered, so the store of a process that was
+        # stopped may have more steps than the loop it saved last: `Behind` tells how many, or `Lost` how many fewer the
+        # store has, unless `apart` follows the store.
+        def resumed(saved: SavedLoop&, apart: StepsApart = StepsApart.Refused) -> AgentLoop error[LoopError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            AgentLoop{held: try Live::beside_memory(try LoopCells::woken(saved.numbers[:], saved.bytes[:]), apart)}
 
         # Keep at most `limit` expert libraries open between calls, 0 at first, and answer how many are open now. Those used
         # least recently are closed first. All are open while a step needs them.

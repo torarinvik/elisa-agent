@@ -19,6 +19,12 @@ error LoopError:
     Folder
     # The working memory could not be opened, or refused a step.
     Memory
+    # The working memory has taken this many steps since the loop was saved, and what they were answered is lost.
+    Behind(steps: u64)
+    # The working memory has this many steps fewer than the loop had taken: those that were taken last are lost.
+    Lost(steps: u64)
+    # The working memory at the path is not the one the loop was saved with.
+    OtherMemory
     # A step's entries do not fit its channels, or its buffers the answers.
     Step
     # A saved loop was written in another version of the format.
@@ -48,6 +54,14 @@ struct LoopTerms:
     confidence: f64
     # What an expert that streams its answers may keep between steps, or 0 to ask every expert once a step.
     stream_bytes: usize = 0
+
+# What to do with a saved loop whose working memory has taken other steps than it, as a process may leave them that was
+# stopped.
+enum StepsApart:
+    # `Behind` or `Lost` says by how many, and nothing is opened.
+    Refused
+    # Go on after the last step in the memory. The routes stand where they were saved, whatever steps those knew.
+    MemoryFollowed
 
 # What came of asking for new parameters or a review.
 enum Reviewed:
