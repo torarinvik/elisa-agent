@@ -42,11 +42,20 @@ struct FetchingAhead:
     items: i64 = 65536
     most: i64 = 16
 
-# What a memory's pages take, and what reading them has cost.
+# What a memory's pages take, and what reading and writing them has cost.
 struct MemoryPaging:
     resident_bytes: i64
     resident_entries: i64
     disk_reads: i64
     misses: i64
     fetched_ahead: i64
+    # The time for reading missed pages, and never for a write.
     disk_microseconds: u64
+    # The bytes of the pages that were read, without those of the directory.
+    bytes_read: i64
+    # Each write is a transaction: a step, or a pin set or let go between steps.
+    disk_writes: i64
+    # All that the writes put in the file, with its directory and root.
+    bytes_written: i64
+    # How long the callers of the writes waited until they were on disk.
+    durable_write_microseconds: u64

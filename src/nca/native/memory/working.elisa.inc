@@ -56,6 +56,7 @@ struct PagingCounts:
     misses: mutable i64
     fetched_ahead: mutable i64
     disk_microseconds: mutable u64
+    bytes_read: mutable i64
     # When the last read of the store began.
     began: mutable u64
 
@@ -90,7 +91,7 @@ module WorkingStates:
 
         # A memory of no channels at step 0, with room for LOG accesses. It has no store.
         def empty(limits: CacheLimits) -> WorkingState can[Memory.Allocate, Abort.Panic]:
-            WorkingState{step: 0, names: KeyTables::empty(), shapes: [], entries: Entries::empty(), cache: PageCaches::empty(), limits: limits, rule: KeepingRule.Oldest, guards: [], pending: PendingPages{rows: [], bytes: []}, log: AccessLog{capacity: limits.history, start: 0, rows: [], readers: KeyTables::empty(), reader: -1}, reads: [], listening: false, released: [], counts: PagingCounts{disk_reads: 0, misses: 0, fetched_ahead: 0, disk_microseconds: 0, began: 0}, session: StoreSessions::unread("", true, 0), stored: false}
+            WorkingState{step: 0, names: KeyTables::empty(), shapes: [], entries: Entries::empty(), cache: PageCaches::empty(), limits: limits, rule: KeepingRule.Oldest, guards: [], pending: PendingPages{rows: [], bytes: []}, log: AccessLog{capacity: limits.history, start: 0, rows: [], readers: KeyTables::empty(), reader: -1}, reads: [], listening: false, released: [], counts: PagingCounts{disk_reads: 0, misses: 0, fetched_ahead: 0, disk_microseconds: 0, bytes_read: 0, began: 0}, session: StoreSessions::unread("", true, 0), stored: false}
 
         # A memory of no channels on the store at PATH, which must exist, at the step of its clock.
         def opened(path: cstr, exact: bool, budget: usize, limits: CacheLimits) -> WorkingState error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
@@ -270,7 +271,8 @@ module WorkingStates:
 
         def paging(state: WorkingState&) -> MemoryPaging:
             counts: PagingCounts = state.counts
-            MemoryPaging{resident_bytes: state.cache.ledger.bytes, resident_entries: state.cache.ledger.held.count, disk_reads: counts.disk_reads, misses: counts.misses, fetched_ahead: counts.fetched_ahead, disk_microseconds: counts.disk_microseconds}
+            writes: SessionWrites = state.session.writes
+            MemoryPaging{resident_bytes: state.cache.ledger.bytes, resident_entries: state.cache.ledger.held.count, disk_reads: counts.disk_reads, misses: counts.misses, fetched_ahead: counts.fetched_ahead, disk_microseconds: counts.disk_microseconds, bytes_read: counts.bytes_read, disk_writes: writes.count, bytes_written: writes.bytes.i64(), durable_write_microseconds: writes.microseconds}
 
         # The host was told what the last step read.
         def reads_told(state: mutable WorkingState&) -> void:
@@ -376,6 +378,7 @@ module WorkingStates:
                 try IndexedPages::current(&state.session, stream, null)
                 pages: mutable PageRoom = StoreSessions::page_room()
                 try IndexedPages::selection_into(stream, &state.session, name_of(state, channel), wanted, ReadRoom, &pages)
+                state.counts.bytes_read += pages.bytes.count.i64()
                 for place, address in pages.addresses.enumerate() |state|:
                     row: i64 = PageCaches::hold(&state.cache, channel, address.i64(), StoreSessions::page_bytes(&pages, place))
                     if address.i64() != step:
@@ -391,6 +394,7 @@ module WorkingStates:
                 try IndexedPages::current(&state.session, stream, null)
                 pages: mutable PageRoom = StoreSessions::page_room()
                 try IndexedPages::range_into(stream, &state.session, name_of(state, channel), first.u64(), state.step.u64(), ReadRoom, &pages)
+                state.counts.bytes_read += pages.bytes.count.i64()
                 for place, address in pages.addresses.enumerate() |state|:
                     if PageCaches::row(&state.cache, channel, address.i64()) < 0:
                         state.counts.misses <- state.counts.misses + 1

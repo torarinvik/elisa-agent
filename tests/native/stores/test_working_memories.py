@@ -31,13 +31,14 @@ def test_a_memory_of_an_elisa_program_goes_on_in_another_process(program: Path, 
 
 
 @pytest.mark.parametrize("level", ("-O0", "-O2"))
-def test_a_program_tries_its_own_rule_for_keeping_pages(tmp_path: Path, level: str) -> None:
+@pytest.mark.parametrize("name", ("paging_counts", "tried_rules"))
+def test_a_program_counts_its_pages_and_tries_a_rule_for_keeping_them(tmp_path: Path, name: str, level: str) -> None:
     compiler = os.getenv("ELISA_STAGE1")
     if not compiler:
         pytest.skip("set ELISA_STAGE1 to build the native test program")
-    built = tmp_path / "tried_rules"
+    built = tmp_path / name
     subprocess.run([compiler, *native.compile_flags(), level, "-emit", "exe", "-o", built,
-                    Path(__file__).with_name("tried_rules.elisa")], check=True, timeout=120)
+                    Path(__file__).with_name(f"{name}.elisa")], check=True, timeout=120)
     assert subprocess.run([built, tmp_path / "store"], timeout=60).returncode == 0
 
 
